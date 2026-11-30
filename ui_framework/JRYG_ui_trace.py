@@ -17,11 +17,14 @@ _PARENT = ContextVar("hk_ui_trace_parent", default=None)
 
 
 def now():
+    """返回当前 UTC 时间戳字符串。"""
     return datetime.now().astimezone().isoformat(timespec="milliseconds")
 
 
 class UIRecorder:
+    """UI 操作录制器，记录每步操作的请求和响应。"""
     def __init__(self, directory):
+        """初始化录制器状态和步骤列表。"""
         self.directory = Path(directory)
         self.run_id = uuid.uuid4().hex
         self.steps = []
@@ -31,6 +34,7 @@ class UIRecorder:
         self.finished_at = None
 
     def emit(self, row):
+        """将步骤写入录制文件。"""
         try:
             self.directory.mkdir(parents=True, exist_ok=True)
             with (self.directory / "ui_steps.jsonl").open("a" if self._written else "w", encoding="utf-8") as stream:
@@ -42,6 +46,7 @@ class UIRecorder:
 
     @contextmanager
     def activate(self, case=""):
+        """激活录制器，开始捕获操作。"""
         active = _ACTIVE.set(self)
         selected_case = _CASE.set(case)
         parent = _PARENT.set(None)
@@ -54,6 +59,7 @@ class UIRecorder:
 
     @contextmanager
     def step(self, name, role):
+        """记录单个操作步骤到内存列表。"""
         row = {"run_id": self.run_id, "step_id": uuid.uuid4().hex,
                "parent_id": _PARENT.get(), "case": _CASE.get(), "name": name,
                "role": role, "started_at": now(), "status": "running"}
@@ -79,6 +85,7 @@ class UIRecorder:
 
 @contextmanager
 def ui_step(name, role):
+    """装饰器：将函数调用包装为可录制的 UI 步骤。"""
     recorder = _ACTIVE.get()
     if recorder is None:
         yield
@@ -136,12 +143,15 @@ DRIVER_ACTIONS = {
 
 
 class UITracePlugin:
+    """pytest 插件：在测试运行期间自动录制 UI 操作。"""
     def __init__(self, directory):
+        """初始化录制器状态和步骤列表。"""
         self.recorder = UIRecorder(directory)
         self.clues = {"passenger": set(), "driver": set()}
         self._patches = []
 
     def _patch(self, cls, method, name, role):
+        """替换指定对象的属性为可录制包装器。"""
         original = getattr(cls, method, None)
         if original is None or not callable(original):
             return
@@ -149,6 +159,7 @@ class UITracePlugin:
 
         @wraps(original)
         def wrapped(instance, *args, **kwargs):
+            """包装后的函数，调用前后记录步骤并脱敏异常。"""
             title = name
             if role == "driver" and method == "act":
                 labels = kwargs.get("labels", args[1] if len(args) > 1 else ())
@@ -160,6 +171,7 @@ class UITracePlugin:
         self._patches.append((cls, method, original, owned))
 
     def pytest_sessionstart(self, session):
+        """测试会话开始时初始化录制器。"""
         from ui_framework.JRYG_order_flow import TestOrderBase
         from ui_framework.JRYG_driver_ui import DriverUIFlow
         for method, name in PASSENGER_STEPS.items():
@@ -171,6 +183,7 @@ class UITracePlugin:
 
     @pytest.hookimpl(hookwrapper=True, tryfirst=True)
     def pytest_runtest_protocol(self, item, nextitem):
+        """每个测试开始前激活录制。"""
         from ui_framework.JRYG_config import SETTINGS
         import os
         instance = item.instance
@@ -193,6 +206,7 @@ class UITracePlugin:
                     self.clues["driver"].add(str(mobile))
 
     def pytest_runtest_logreport(self, report):
+        """测试结束后写入步骤文件。"""
         if report.failed:
             for row in reversed(self.recorder.steps):
                 if row["role"] == "session" and row["case"] == report.nodeid:
@@ -200,9 +214,11 @@ class UITracePlugin:
                     break
 
     def pytest_sessionfinish(self, session, exitstatus):
+        """会话结束时合并目录。"""
         self.recorder.finished_at = now()
 
     def pytest_unconfigure(self, config):
+        """插件卸载时清理资源。"""
         for cls, method, original, owned in reversed(self._patches):
             if owned:
                 setattr(cls, method, original)

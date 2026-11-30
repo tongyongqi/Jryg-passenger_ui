@@ -34,6 +34,7 @@ def offline(monkeypatch):
 
 
 def test_payload_uses_current_summary_without_sensitive_fields(summary_file):
+    # 钉钉payload用当前摘要不含敏感字段
     payload = report.report_payload(summary_file)
     text = json.dumps(payload, ensure_ascii=False)
     assert "1通过、1失败、4未运行、0中断" in text
@@ -45,12 +46,14 @@ def test_payload_uses_current_summary_without_sensitive_fields(summary_file):
 
 
 def test_running_summary_not_reported_as_finished(summary_file):
+    # 运行中摘要不报告为已完成
     summary_file.write_text(json.dumps({"cases": [{"status": "running"}]}), encoding="utf-8")
     with pytest.raises(ValueError):
         report.report_payload(summary_file)
 
 
 def test_credentials_loaded_from_keychain_without_print(monkeypatch, capsys):
+    # 凭证从keychain加载不打印
     monkeypatch.setattr(report.sys, "platform", "darwin")
     saved = {"webhook": "https://oapi.dingtalk.com/robot/send?access_token=fake", "secret": "SECfake"}
     lookup = Mock(return_value=SimpleNamespace(returncode=0, stdout=json.dumps(saved)))
@@ -62,6 +65,7 @@ def test_credentials_loaded_from_keychain_without_print(monkeypatch, capsys):
 
 
 def test_environment_overrides_keychain(monkeypatch):
+    # 环境变量覆盖keychain
     monkeypatch.setenv("HK_IOS_DINGTALK_WEBHOOK", "https://oapi.dingtalk.com/robot/send?access_token=fake")
     monkeypatch.setenv("HK_IOS_DINGTALK_SECRET", "SECfake")
     assert report.robot_credentials()[1] == "SECfake"
@@ -72,6 +76,7 @@ def test_environment_overrides_keychain(monkeypatch):
                                 "https://evil.invalid/robot/send?access_token=fake",
                                 "https://oapi.dingtalk.com/robot/send"])
 def test_bad_webhook_cannot_send(monkeypatch, url):
+    # 错误webhook不能发送
     monkeypatch.setenv("HK_IOS_DINGTALK_WEBHOOK", url)
     monkeypatch.setenv("HK_IOS_DINGTALK_SECRET", "SECfake")
     with pytest.raises(ValueError):
@@ -80,6 +85,7 @@ def test_bad_webhook_cannot_send(monkeypatch, url):
 
 
 def test_partial_environment_does_not_use_other_secret(monkeypatch):
+    # 部分环境不用其他secret
     monkeypatch.setenv("HK_IOS_DINGTALK_SECRET", "SECfake")
     with pytest.raises(ValueError):
         report.robot_credentials()
@@ -88,6 +94,7 @@ def test_partial_environment_does_not_use_other_secret(monkeypatch):
 
 @pytest.mark.parametrize("http,code,status", [(200, 0, "sent"), (200, 310000, "rejected"), (503, 0, "unconfirmed")])
 def test_signed_post_once_no_redirect_or_retry(summary_file, monkeypatch, http, code, status):
+    # 签名post一次不重定向不重试
     webhook = "https://oapi.dingtalk.com/robot/send?access_token=fake"
     secret = "SECfake"
     monkeypatch.setattr(report, "robot_credentials", Mock(return_value=(webhook, secret)))
@@ -111,6 +118,7 @@ def test_signed_post_once_no_redirect_or_retry(summary_file, monkeypatch, http, 
 
 @pytest.mark.parametrize("error", [requests.ReadTimeout("private-access-token"), ValueError("private-access-token"), KeyboardInterrupt()])
 def test_notification_failure_redacted_and_never_retried(summary_file, monkeypatch, capsys, error):
+    # 通知失败脱敏不重试
     sender = Mock(side_effect=error)
     monkeypatch.setattr(report, "send_report", sender)
     assert report.notify_batch(summary_file)["status"] == "unconfirmed"
@@ -120,6 +128,7 @@ def test_notification_failure_redacted_and_never_retried(summary_file, monkeypat
 
 
 def test_disabled_does_not_read_secret_or_send(summary_file, monkeypatch):
+    # 禁用时不读secret不发送
     monkeypatch.setenv("HK_IOS_DINGTALK_ENABLED", "0")
     assert report.notify_batch(summary_file) == {"status": "disabled"}
     report.subprocess.run.assert_not_called()
@@ -128,6 +137,7 @@ def test_disabled_does_not_read_secret_or_send(summary_file, monkeypatch):
 
 @pytest.mark.parametrize("outcome,expected", [("success", 0), ("failed", 1), ("setup_failed", 2), ("interrupted", 130)])
 def test_parent_batch_notifies_once_after_final_report(tmp_path, monkeypatch, outcome, expected):
+    # 父批次在最终报告后通知一次
     monkeypatch.setenv("HK_DRIVER_UI_STOP_AFTER", "submitted")
     monkeypatch.setattr(runner.time, "sleep", lambda _seconds: None)
     monkeypatch.setattr("ui_framework.JRYG_device_guard.ensure_unlocked", Mock())
@@ -163,6 +173,7 @@ def test_parent_batch_notifies_once_after_final_report(tmp_path, monkeypatch, ou
 
 @pytest.mark.parametrize("failure", [RuntimeError("private-url"), KeyboardInterrupt()])
 def test_notification_exception_never_retries_or_changes_exit_code(tmp_path, monkeypatch, capsys, failure):
+    # 通知异常不重试不改退出码
     monkeypatch.setenv("HK_DRIVER_UI_STOP_AFTER", "submitted")
     monkeypatch.setattr(runner.time, "sleep", lambda _seconds: None)
     monkeypatch.setattr("ui_framework.JRYG_device_guard.ensure_unlocked", Mock())
@@ -174,6 +185,7 @@ def test_notification_exception_never_retries_or_changes_exit_code(tmp_path, mon
 
 
 def test_parent_batch_explicitly_disabled_never_sends(tmp_path, monkeypatch):
+    # 父批次显式禁用不发送
     monkeypatch.setenv("HK_IOS_DINGTALK_ENABLED", "0")
     sender = Mock(side_effect=AssertionError("禁止发送真实群消息"))
     monkeypatch.setattr(report, "send_report", sender)
@@ -185,6 +197,7 @@ def test_parent_batch_explicitly_disabled_never_sends(tmp_path, monkeypatch):
 
 
 def test_interruption_between_cases_reported_as_interrupted(summary_file):
+    # 用例间中断报告为中断
     summary = json.loads(summary_file.read_text())
     summary["exit_code"] = 130
     summary["cases"][1]["status"] = "not_run"
@@ -195,6 +208,7 @@ def test_interruption_between_cases_reported_as_interrupted(summary_file):
 
 
 def test_other_platform_does_not_notify_hk_ios_group(tmp_path, monkeypatch):
+    # 其他平台不通知HK iOS群
     monkeypatch.setenv("HK_DRIVER_UI_STOP_AFTER", "submitted")
     notification = Mock()
     monkeypatch.setattr(report, "notify_batch", notification)
@@ -203,6 +217,7 @@ def test_other_platform_does_not_notify_hk_ios_group(tmp_path, monkeypatch):
 
 
 def test_default_batch_order_is_charter_online_then_cash(monkeypatch):
+    # 默认批次顺序为包车在线后现金
     monkeypatch.setattr(runner, "init_all_dirs", Mock())
     pytest_main = Mock(return_value=0)
     monkeypatch.setattr(runner.pytest, "main", pytest_main)
@@ -221,12 +236,14 @@ def test_default_batch_order_is_charter_online_then_cash(monkeypatch):
 
 
 def test_batch_order_handles_subsets_without_rotating_positions():
+    # 批次顺序处理子集不轮转位置
     cases = ["cases/JRYG_test_ios_meter_cash_order.py", "cases/JRYG_test_ios_charter_bankcard_order.py",
              "cases/JRYG_test_ios_meter_epayment_alipay_order.py"]
     assert runner.batch_order(cases) == [cases[1], cases[2], cases[0]]
 
 
 def test_collect_only_never_sends_or_launches_batch(monkeypatch):
+    # 仅收集不发送不启动批次
     monkeypatch.setattr(runner, "init_all_dirs", Mock())
     monkeypatch.setattr(runner.pytest, "main", Mock(return_value=0))
     monkeypatch.setattr(runner, "run_batch", Mock())
@@ -255,6 +272,7 @@ def batch_offline(monkeypatch):
     ("result_failed", 2, "child_failed"),
 ])
 def test_batch_failure_records_reason_and_runs_next_case(tmp_path, batch_offline, capsys, failure, expected_code, expected_reason):
+    # 批次失败记录原因并运行下一用例
     calls = []
 
     def run_case(case, args):
@@ -306,6 +324,7 @@ def test_batch_failure_records_reason_and_runs_next_case(tmp_path, batch_offline
 
 
 def test_batch_preserves_individual_exit_codes_and_first_failure(tmp_path, batch_offline):
+    # 批次保留个体退出码和首个失败
     codes = iter([2, 1, 3])
     assert runner.run_batch(["a.py", "b.py", "c.py"], [], run_case=lambda *_args: next(codes), report_dir=tmp_path) == 2
     result = json.loads(next(tmp_path.glob("batches/*/batch_result.json")).read_text())
@@ -315,6 +334,7 @@ def test_batch_preserves_individual_exit_codes_and_first_failure(tmp_path, batch
 
 
 def test_batch_interval_never_wakes_phone_after_wda_cleanup(tmp_path, batch_offline, monkeypatch, capsys):
+    # 批次间隔在WDA清理后不唤醒电话
     client = Mock(side_effect=AssertionError("WDA has been cleaned up"))
     monkeypatch.setattr("ui_framework.JRYG_device_guard.wda.Client", client)
     assert runner.run_batch(["a.py", "b.py"], [], run_case=lambda *_args: 1, report_dir=tmp_path) == 1
@@ -324,6 +344,7 @@ def test_batch_interval_never_wakes_phone_after_wda_cleanup(tmp_path, batch_offl
 
 
 def test_batch_duplicate_order_fails_only_current_case(tmp_path, batch_offline):
+    # 批次重复订单仅失败当前用例
     orders = iter(["same-order", "same-order", "new-order"])
     calls = []
 
@@ -342,6 +363,7 @@ def test_batch_duplicate_order_fails_only_current_case(tmp_path, batch_offline):
 
 @pytest.mark.parametrize("interruption,expected", [(KeyboardInterrupt(), 130), (130, 130), (143, 143), (-15, 143)])
 def test_batch_interruption_keeps_prior_failure_and_stops_next(tmp_path, batch_offline, interruption, expected):
+    # 批次中断保留之前失败并停止下一用例
     calls = []
 
     def run_case(case, args):
@@ -363,6 +385,7 @@ def test_batch_interruption_keeps_prior_failure_and_stops_next(tmp_path, batch_o
 
 
 def test_batch_interruption_during_interval_keeps_finished_case(tmp_path, batch_offline):
+    # 批次间隔中断保留已完成用例
     batch_offline.side_effect = KeyboardInterrupt
     calls = []
 
@@ -381,6 +404,7 @@ def test_batch_interruption_during_interval_keeps_finished_case(tmp_path, batch_
 
 @pytest.mark.parametrize("phase", ["setup", "call", "teardown"])
 def test_gate_failure_report_records_safe_phase_not_exception_text(phase):
+    # 门控失败报告记录安全阶段非异常文本
     gate = runner.CompletedOrderGate()
     item = SimpleNamespace(instance=SimpleNamespace(driver_ui=SimpleNamespace(last_phase="destination")))
     call = SimpleNamespace(excinfo=SimpleNamespace(typename="TimeoutError", value="private-token"))
@@ -397,6 +421,7 @@ def test_gate_failure_report_records_safe_phase_not_exception_text(phase):
 
 @pytest.mark.parametrize("invalid", ["missing", "unpaid", "different", "old", "awaiting"])
 def test_gate_rejects_missing_or_wrong_completed_order(invalid):
+    # 门控拒绝缺失或错误的完成订单
     gate = runner.CompletedOrderGate()
     driver = SimpleNamespace(last_phase="complete", order_no="test-order", awaiting_new_order=False, completed_before_run=set())
     instance = SimpleNamespace(driver_ui=driver, completed_order_no="test-order")
@@ -423,6 +448,7 @@ def test_gate_rejects_missing_or_wrong_completed_order(invalid):
 
 @pytest.mark.parametrize("broken_failures", [[None], ["private-token"], [{}], [{"phase": [], "error_type": "Exception", "reason_code": "child_failed"}]])
 def test_batch_corrupt_failure_details_cannot_pass(tmp_path, batch_offline, broken_failures):
+    # 批次损坏失败详情不能通过
     calls = []
 
     def run_case(case, args):
@@ -440,6 +466,7 @@ def test_batch_corrupt_failure_details_cannot_pass(tmp_path, batch_offline, brok
 
 @pytest.mark.parametrize("actual_interrupt,expected", [(True, 130), (False, 2)])
 def test_pytest_user_interrupt_distinct_from_collection_exit_two(tmp_path, monkeypatch, actual_interrupt, expected):
+    # pytest用户中断区别于collection退出码2
     from _pytest.main import Interrupted
 
     monkeypatch.setattr(runner, "init_all_dirs", Mock())
@@ -461,6 +488,7 @@ def test_pytest_user_interrupt_distinct_from_collection_exit_two(tmp_path, monke
 
 
 def test_single_case_result_writer_keeps_safe_failure_details(tmp_path, monkeypatch):
+    # 单用例结果写入器保留安全失败详情
     monkeypatch.setattr(runner, "init_all_dirs", Mock())
     result_file = tmp_path / "result.json"
 
@@ -489,6 +517,7 @@ def save_retryable_failure(args, **updates):
 
 @pytest.mark.parametrize("retry_passes", [True, False])
 def test_safe_failure_waits_five_seconds_retries_once_then_next_case(tmp_path, batch_offline, retry_passes):
+    # 安全失败等5秒重试一次后下一用例
     calls = []
     paths = []
 
@@ -529,6 +558,7 @@ def test_safe_failure_waits_five_seconds_retries_once_then_next_case(tmp_path, b
 @pytest.mark.parametrize("blocked", ["unsafe", "missing_safe", "string_safe", "completed", "active_driver", "missing_phase",
                                       "teardown", "skipped", "collection", "completion_gate", "process_mismatch"])
 def test_unsafe_or_unproven_failures_are_not_retried(tmp_path, batch_offline, blocked):
+    # 不安全或未证实失败不重试
     calls = []
 
     def run_case(case, args):
@@ -565,6 +595,7 @@ def test_unsafe_or_unproven_failures_are_not_retried(tmp_path, batch_offline, bl
 
 @pytest.mark.parametrize("during_retry", [False, True])
 def test_interruption_during_retry_wait_or_attempt_stops_batch(tmp_path, batch_offline, during_retry):
+    # 重试等待或执行中中断停止批次
     if not during_retry:
         batch_offline.side_effect = KeyboardInterrupt
     calls = []
@@ -589,6 +620,7 @@ def test_interruption_during_retry_wait_or_attempt_stops_batch(tmp_path, batch_o
 
 
 def test_retry_uses_independent_api_reports_and_keeps_capture_flags(tmp_path, batch_offline, monkeypatch):
+    # 重试用独立API报告并保留捕获标志
     merge = Mock(return_value=tmp_path / "接口清单.txt")
     monkeypatch.setattr("ui_framework.JRYG_api_catalog.merge_catalogs", merge)
     api_paths = []
@@ -615,6 +647,7 @@ def test_retry_uses_independent_api_reports_and_keeps_capture_flags(tmp_path, ba
 
 @pytest.mark.parametrize("safe", [False, True])
 def test_gate_retry_safety_and_reopen_flag_propagation(safe):
+    # 门控重试安全和重启标志传播
     gate = runner.CompletedOrderGate(retry_reopen_app=True)
     instance = SimpleNamespace(retry_safe=safe, completed_order_no=None, resuming_order=False,
                                driver_ui=SimpleNamespace(last_phase="online", awaiting_new_order=True))
@@ -633,6 +666,7 @@ def test_gate_retry_safety_and_reopen_flag_propagation(safe):
 
 
 def test_retry_flag_is_consumed_by_runner_and_safe_evidence_saved(tmp_path, monkeypatch):
+    # 重试标志被runner消费且安全证据保存
     monkeypatch.setattr(runner, "init_all_dirs", Mock())
     result_file = tmp_path / "result.json"
 

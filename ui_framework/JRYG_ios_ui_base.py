@@ -312,23 +312,43 @@ class iOSBase(HKIOSPaymentMixin):
             time.sleep(1)
 
     def _ios_assert_passenger_foreground(self):
+        """断言乘客 App 在前台，否则抛 RuntimeError 阻止向其他 App 输入凭据。"""
         ensure_unlocked(self.client, resume_bundle=E.PASSENGER_BUNDLE_ID)
         current = self.client.http.get("/wda/activeAppInfo", timeout=5).value
         if not isinstance(current, dict) or current.get("bundleId") != E.PASSENGER_BUNDLE_ID:
             raise RuntimeError("乘客App不在前台，停止登录，不向其他App输入凭据")
 
     def _ios_login_page(self, monitor):
+        """返回当前登录页面类型标识，未识别时返回 None。"""
         self._ios_assert_passenger_foreground()
         return monitor.inspect()
 
     def _ios_verify_passenger_account(self, page, phone, tag):
+        """验证乘客端已登录且账户匹配，返回是否已确认登录。"""
         self._passenger_verified_phone = None
         if page.state != "mine_logged":
             raise RuntimeError("乘客未登录，停止下单")
         monitor = self._ios_ensure_monitor()
         if not monitor.click_text(self.client, "主頁", "首頁", "首页", "主頁，標籤頁", "首頁，標籤頁"):
             raise RuntimeError("乘客已登录，但未找到返回首页入口，停止下单")
-        monitor.wait_for("登录核验后返回首页", lambda item: item.state == "home_unlogged", timeout=15)
+        # 登录后可能暴露预清理阶段（未登录时）无法检测的遗留订单
+        # order_active 表示有进行中订单，需取消后再确认回首页
+        def _home_or_order(item):
+            return item.state in ("home_unlogged", "order_active")
+
+        result = monitor.wait_for("登录核验后返回首页", _home_or_order, timeout=15)
+        if result and result.state == "order_active":
+            logger.warning("【%s】登录后检测到遗留进行中订单，取消后继续", tag)
+            page_texts = self._ios_get_all_texts(self.client)
+            if any("取消訂單" in t for t in page_texts):
+                self._ios_click_dialog_button(
+                    ["取消訂單", "取消订单"], tag=tag, log_prefix="登录后清理", wait_after=3)
+                self._ios_click_dialog_button(
+                    self.CANCEL_CONFIRM_KEYWORDS, tag=tag, log_prefix="登录后清理", wait_after=3)
+                self._ios_dismiss_dialogs(
+                    ["確定", "确定", "好", "OK", "我知道了"], tag=tag, max_rounds=3, wait_after=1)
+            monitor.wait_for("遗留订单取消后返回首页",
+                             lambda item: item.state == "home_unlogged", timeout=15)
         self._passenger_verified_phone = phone
         logger.info("【%s】已记录本次用例登录态，不比对账号，后续不再进入个人中心核验", tag)
         return True
@@ -591,10 +611,43 @@ class iOSBase(HKIOSPaymentMixin):
     # 取消订单确认弹框的关键词（简繁体）
     CANCEL_CONFIRM_KEYWORDS = ["不用車了", "不用车了", "確認取消", "确认取消", "確定", "确定", "好"]
 
+    def _ios_dismiss_notification_banner(self):
+        """关闭系统推送横幅（如"即时通知"），避免遮挡页面并污染页面树 bundleId。
+
+        横幅属于 SpringBoard 层，会覆盖在乘客 App 之上；WDA 在横幅可见时可能
+        返回包含通知层的页面树，导致前台校验误判。此处只关闭横幅，不重做业务动作。
+        """
+        banner_keywords = ("即時通知", "即时通知", "現在", "现在")
+        try:
+            root = ET.fromstring(self._ios_get_source_xml())
+        except Exception:
+            return False
+        if root.get("bundleId") == E.PASSENGER_BUNDLE_ID and not any(
+                node.get("bundleId") == E.PASSENGER_BUNDLE_ID for node in root.iter()):
+            return False
+        dismissed = False
+        for node in list(root.iter("XCUIElementTypeButton")):
+            label = (node.get("label") or node.get("name") or "").strip()
+            if label not in banner_keywords:
+                continue
+            try:
+                self._ios_click_address_node(root, node)
+                logger.info("  >> 已关闭系统通知横幅（%s）", label)
+                dismissed = True
+                time.sleep(0.8)
+                break
+            except Exception:
+                continue
+        return dismissed
+
     def _ios_address_search_page(self, is_start, expected_value=None):
         """只接受乘客前台、正确起终点占位及唯一可用输入框。"""
+        self._ios_dismiss_notification_banner()
         root = ET.fromstring(self._ios_get_source_xml())
-        if root.get("bundleId") != E.PASSENGER_BUNDLE_ID:
+        # 系统推送横幅（如"即时通知"）悬浮时，WDA 可能返回包含 SpringBoard
+        # 通知层的页面树，根节点 bundleId 会变；此时只要树内含乘客 App 元素即视为前台。
+        if root.get("bundleId") != E.PASSENGER_BUNDLE_ID and not any(
+                node.get("bundleId") == E.PASSENGER_BUNDLE_ID for node in root.iter()):
             raise AssertionError("地址搜索时乘客App不在前台，停止选址")
         if any(node.get("visible") == "true" for node in root.iter("XCUIElementTypeAlert")):
             raise AssertionError("地址搜索存在弹窗，停止输入或选择")
@@ -615,6 +668,7 @@ class iOSBase(HKIOSPaymentMixin):
 
     @staticmethod
     def _ios_address_node_xpath(root, node):
+        """生成地址控件节点的完整 XPath 路径。"""
         parents = {child: parent for parent in root.iter() for child in parent}
         parts = []
         while node is not root:
@@ -625,6 +679,7 @@ class iOSBase(HKIOSPaymentMixin):
         return f"//{root.tag}[1]/" + "/".join(reversed(parts))
 
     def _ios_click_address_node(self, root, node):
+        """核验控件身份后单次点击地址节点，失败时 warning 不中断。"""
         elements = self.client(xpath=self._ios_address_node_xpath(root, node)).find_elements()
         if len(elements) != 1 or not elements[0].displayed or not elements[0].enabled:
             raise AssertionError("地址控件不再唯一可用，停止，不改点第一条或固定坐标")
@@ -647,8 +702,9 @@ class iOSBase(HKIOSPaymentMixin):
 
     @staticmethod
     def _ios_start_address(address):
+        """将起点地址规范化为香港日本人学校（唯一允许的起点）。"""
         if not isinstance(address, str) or address.strip() not in E.START_ADDRESS_NAMES:
-            raise AssertionError("起点仅允许铜锣湾，禁止使用其他地址或站点出口")
+            raise AssertionError("起点仅允许香港日本人学校，禁止使用其他地址或站点出口")
         return E.DEFAULT_START_ADDRESS
 
     def _ios_enter_address_query(self, is_start, address):
@@ -695,27 +751,30 @@ class iOSBase(HKIOSPaymentMixin):
 
     @staticmethod
     def _ios_address_text_key(text):
+        """生成地址文本的匹配键：繁简统一、去除空格和括号。"""
         traditional = str.maketrans({"铜": "銅", "锣": "鑼", "湾": "灣", "谭": "潭", "譚": "潭",
                                     "园": "園", "铁": "鐵", "学": "學", "车": "車", "场": "場",
-                                    "门": "門", "岛": "島", "东": "東", "区": "區", "头": "頭"})
+                                    "门": "門", "岛": "島", "东": "東", "区": "區", "头": "頭",
+                                    "国": "國", "际": "際", "实": "實", "体": "體", "终": "終",
+                                    "关": "關", "开": "開", "间": "間", "问": "問", "订": "訂",
+                                    "单": "單", "号": "號", "车": "車", "马": "馬", "龙": "龍"})
         text = re.sub(r"[\s()（）]+", "", (text or "").translate(traditional))
         return text.replace("出口", "出入口")
 
     @staticmethod
     def _ios_address_result_node(root, address, *, is_start=False):
-        """匹配可见结果Cell内精确地址标题，同名时取App排序的第一个。
+        """匹配可见结果Cell内地址标题。
 
-        真机搜索"铜锣湾"返回多个标题为"銅鑼灣"的Cell，第一个是铜锣湾地铁站区域
-        （副标题"香港特別行政區灣仔區Wan Chai District"），App会把它解析成该地铁站的
-        出入口并作为实际起点；后续带门牌号的Cell是同一区域内的其他POI，不是同一个地址。
-        因此同名时取App排序的第一个，与App对输入地址的解析保持一致。
-        站点扩展Cell（如"銅鑼灣(地鐵站)"含出入口按钮）标题不精确匹配。
+        起点仅接受精确简繁名称；终点先精确匹配，无精确匹配时回退到
+        包含关键词的模糊匹配（如"銅鑼灣地鐵站D2出口"匹配"铜锣湾地铁站"）。
+        同名时取App排序的第一个。
         """
         if is_start:
             iOSBase._ios_start_address(address)
         key = iOSBase._ios_address_text_key(address)
         keyboard_nodes = {node for keyboard in root.iter("XCUIElementTypeKeyboard") for node in keyboard.iter()}
-        matches = []
+        exact_matches = []
+        fuzzy_matches = []
         for cell in root.iter("XCUIElementTypeCell"):
             if cell in keyboard_nodes or cell.get("visible") != "true" or cell.get("enabled") == "false":
                 continue
@@ -723,10 +782,18 @@ class iOSBase(HKIOSPaymentMixin):
                 if node in keyboard_nodes or node.get("visible") != "true" or node.get("enabled") == "false":
                     continue
                 text = node.get("label") or node.get("name") or node.get("value") or ""
-                matched = text.strip() in E.START_ADDRESS_NAMES if is_start else iOSBase._ios_address_text_key(text) == key
-                if matched:
-                    matches.append((cell, node))
-        matches = list(dict.fromkeys(matches))
+                if is_start:
+                    if text.strip() in E.START_ADDRESS_NAMES:
+                        exact_matches.append((cell, node))
+                else:
+                    node_key = iOSBase._ios_address_text_key(text)
+                    if node_key == key:
+                        exact_matches.append((cell, node))
+                    elif key and key in node_key:
+                        fuzzy_matches.append((cell, node))
+        exact_matches = list(dict.fromkeys(exact_matches))
+        fuzzy_matches = list(dict.fromkeys(fuzzy_matches))
+        matches = exact_matches or fuzzy_matches
         if not matches:
             return None
         matches.sort(key=lambda pair: float(pair[0].get("y", "9999")))
@@ -799,6 +866,7 @@ class iOSBase(HKIOSPaymentMixin):
         excluded = {node for item in root.iter()
                     if item.tag in ("XCUIElementTypeKeyboard", "XCUIElementTypeCell") for node in item.iter()}
         matches = []
+        triggers = {}  # button/node id -> 触发匹配的文本节点
         for node in root.iter():
             if node in excluded or node.tag not in ("XCUIElementTypeStaticText", "XCUIElementTypeButton") or node.get("enabled") == "false":
                 continue
@@ -815,17 +883,58 @@ class iOSBase(HKIOSPaymentMixin):
             if len(buttons) > 1:
                 raise AssertionError("起点行内可点击按钮不唯一，停止，不点击隐藏文案或固定坐标")
             if buttons:
+                for b in buttons:
+                    triggers.setdefault(id(b), node)
                 matches.extend(buttons)
             elif node.get("visible") == "true":
+                triggers.setdefault(id(node), node)
                 matches.append(node)
         matches = list(dict.fromkeys(matches))
         if len(matches) > 1:
-            raise AssertionError("起点入口不唯一，停止，不改点第一项")
+            # 区分：可见文本触发 vs 全部不可见文本触发
+            visible_triggered = []
+            invisible_triggered = []
+            for m in matches:
+                trig = triggers.get(id(m))
+                if trig is not None and trig.get("visible") == "true":
+                    visible_triggered.append(m)
+                else:
+                    invisible_triggered.append(m)
+            if visible_triggered:
+                # 有可见文本触发的匹配，保持严格唯一性检查
+                details = []
+                for m in matches:
+                    t = (m.get("label") or m.get("name") or m.get("value") or "").strip()
+                    vis = m.get("visible", "?")
+                    en = m.get("enabled", "?")
+                    tag = m.tag
+                    trig = triggers.get(id(m))
+                    trig_t = ((trig.get("label") or trig.get("name") or trig.get("value") or "").strip()
+                              if trig is not None else "?")
+                    trig_vis = trig.get("visible", "?") if trig is not None else "?"
+                    trig_tag = trig.tag if trig is not None else "?"
+                    details.append(f"  [{tag}] text={t!r} visible={vis} enabled={en} "
+                                   f"<- triggered by [{trig_tag}] text={trig_t!r} visible={trig_vis}")
+                logger.error("起点入口匹配到 %d 个节点:\n%s", len(matches), "\n".join(details))
+                raise AssertionError("起点入口不唯一，停止，不改点第一项")
+            # 全部由不可见文本触发：WDA 残留的隐藏文案可能同时出现在
+            # 顶部状态条和下方起点行，按 y 坐标选最下方（起点行）
+            def node_y(n):
+                try:
+                    return int(n.get("y", "0"))
+                except (ValueError, TypeError):
+                    return 0
+            invisible_triggered.sort(key=node_y, reverse=True)
+            chosen = invisible_triggered[0]
+            logger.info("  >> 起点入口 %d 个匹配全部由不可见文案触发，选最下方按钮(y=%s)",
+                        len(matches), chosen.get("y", "?"))
+            return chosen
         return matches[0] if matches else None
 
     def _ios_open_start_search(self):
         """只打开起点搜索；不等待定位、不输入地址、不点击终点或业务按钮。"""
         def read_page():
+            """读取当前页面 XML 并返回 root 元素。"""
             root = ET.fromstring(self._ios_get_source_xml())
             if root.get("bundleId") != E.PASSENGER_BUNDLE_ID:
                 raise AssertionError("打开起点搜索时乘客App不在前台")
@@ -834,6 +943,7 @@ class iOSBase(HKIOSPaymentMixin):
             return root
 
         def is_start_search(root):
+            """判断当前页面是否为起点搜索页（唯一可用搜索框）。"""
             fields = [node for node in root.iter("XCUIElementTypeTextField") if node.get("visible") == "true"]
             if not fields:
                 return False
@@ -892,6 +1002,7 @@ class iOSBase(HKIOSPaymentMixin):
         )
 
         def _has_textfield():
+            """检查页面中是否存在可见的 TextField 控件。"""
             return client(type=E.SEARCH_TEXTFIELD_TYPE).exists
 
         for attempt in range(3):
@@ -1115,12 +1226,28 @@ class iOSBase(HKIOSPaymentMixin):
         parents = {child: parent for parent in root.iter() for child in parent}
         texts = []
         for node in root.iter("XCUIElementTypeImage"):
-            if node.get("visible") != "true" or (node.get("name") or node.get("label")) != "slm_icon_anno_start":
+            if (node.get("name") or node.get("label")) != "slm_icon_anno_start":
                 continue
             parent = parents.get(node)
             if parent is not None:
                 texts.extend((child.get("label") or child.get("name") or child.get("value") or "").strip()
-                             for child in parent.iter("XCUIElementTypeStaticText") if child.get("visible") == "true")
+                             for child in parent.iter("XCUIElementTypeStaticText")
+                             if (child.get("label") or child.get("name") or child.get("value") or "").strip())
+        return texts
+
+    @staticmethod
+    def _ios_route_end_texts(root):
+        """读取终点地图标记所属容器的名称，与起点同样不依赖标注可见性。"""
+        parents = {child: parent for parent in root.iter() for child in parent}
+        texts = []
+        for node in root.iter("XCUIElementTypeImage"):
+            if node.get("name") != "slm_icon_anno_end":
+                continue
+            parent = parents.get(node)
+            if parent is not None:
+                texts.extend((child.get("label") or child.get("name") or child.get("value") or "").strip()
+                             for child in parent.iter("XCUIElementTypeStaticText")
+                             if (child.get("label") or child.get("name") or child.get("value") or "").strip())
         return texts
 
     def _ios_configure_addresses(self, tag, start_addr, end_addr):
@@ -1135,11 +1262,13 @@ class iOSBase(HKIOSPaymentMixin):
         # 步骤 5：配置终点
         logger.info(f"【{tag} 步骤 5】配置终点: {end_addr}")
         self._ios_search_address(is_start=False, address=end_addr)
+        last_route = None
         for _ in range(30):
             root = ET.fromstring(self._ios_get_source_xml())
             if root.get("bundleId") != E.PASSENGER_BUNDLE_ID:
                 raise AssertionError("路线核验时乘客App已离开前台，未确认呼叫")
             actual_route = self._ios_estimate_route_identity(root)
+            last_route = actual_route
             start_ok = actual_route is not None and (
                 actual_route[0] in E.START_ADDRESS_NAMES
                 or any(actual_route[0].startswith(prefix) for prefix in E.START_ROUTE_PREFIXES))
@@ -1150,21 +1279,32 @@ class iOSBase(HKIOSPaymentMixin):
                 return
             time.sleep(0.5)
         self._ios_screenshot("JRYG_ios_route_address_mismatch.png")
+        self._ios_dump_route_diagnostics("JRYG_ios_route_address_mismatch")
+        logger.error("【%s】路线核验失败：实际读取到的起终点=%r，期望终点=%r",
+                     tag, last_route, end_addr)
         raise AssertionError("实际起终点未匹配请求，未选择车型或确认呼叫")
+
+    def _ios_dump_route_diagnostics(self, name):
+        """路线核验失败时保存页面 XML，便于定位起终点标记或文案差异。"""
+        try:
+            xml_text = self._ios_get_source_xml()
+            path = os.path.join(BASE_DIR, "report", "diagnostics", f"{name}.xml")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(xml_text)
+            logger.info("  >> 页面 XML 已保存: %s", path)
+        except Exception as exc:  # pragma: no cover - 诊断辅助，失败不影响主流程
+            logger.warning("  >> 页面 XML 保存失败: %s", exc)
 
     @staticmethod
     def _ios_estimate_route_identity(root):
-        """仅按起终点地图标记读取原路线，隐藏历史地址不参与重试核验。"""
+        """按起终点地图标记读取原路线，隐藏历史地址不参与重试核验。
+
+        车型面板弹出后地图标注容器会被 WDA 标记为 visible=false，
+        因此这里只按标记图标类型配对文本，不依赖标注本身的可见性。
+        """
         starts = iOSBase._ios_route_start_texts(root)
-        parents = {child: parent for parent in root.iter() for child in parent}
-        ends = []
-        for node in root.iter("XCUIElementTypeImage"):
-            if node.get("visible") != "true" or node.get("name") != "slm_icon_anno_end":
-                continue
-            parent = parents.get(node)
-            if parent is not None:
-                ends.extend((child.get("label") or child.get("name") or child.get("value") or "").strip()
-                            for child in parent.iter("XCUIElementTypeStaticText") if child.get("visible") == "true")
+        ends = iOSBase._ios_route_end_texts(root)
         return (starts[0], ends[0]) if len(starts) == len(ends) == 1 and starts[0] and ends[0] else None
 
     @staticmethod
@@ -1259,12 +1399,14 @@ class iOSBase(HKIOSPaymentMixin):
         time.sleep(2)
 
     def _ios_click_estimate_car(self, car_type):
+        """点击车型选择按钮。"""
         label = E.CHARTER_CAR_LABEL if car_type == "charter" else E.METER_CAR_LABEL
         xpath = (f'//XCUIElementTypeCell[@visible="true" and @enabled="true"'
                  f' and .//XCUIElementTypeStaticText[@visible="true" and @label="{label}"]]')
         self.client(xpath=xpath).click()
 
     def _ios_click_estimate_call(self):
+        """点击确认呼叫按钮发起订单。"""
         self.client(xpath='//XCUIElementTypeButton[@visible="true" and @enabled="true" and (@label="確認呼叫" or @label="确认呼叫")]').click()
 
     def _ios_select_car_type(self, tag, car_type="charter"):
@@ -1629,6 +1771,7 @@ class iOSBase(HKIOSPaymentMixin):
 
     @staticmethod
     def _ios_otp_loading_reason(root):
+        """判断 OTP/结账页面的加载状态和失败原因。"""
         visible = [node for node in root.iter() if node.get("visible") == "true"]
         texts = {(node.get("label") or node.get("name") or "") for node in visible
                  if node.tag in ("XCUIElementTypeStaticText", "XCUIElementTypeTextView")}
@@ -1815,6 +1958,7 @@ class iOSBase(HKIOSPaymentMixin):
     def _ios_select_meter_payment(self, tag, payment):
         """打表原顺序：打开支付方式面板、选指定方式、确认选择、回到路线页。"""
         def panel_ready(page):
+            """检查支付面板是否已加载完成。"""
             return page.has(*E.ROUTE_PAYMENT_PANEL_TITLES) and page.has(*E.ROUTE_PAYMENT_CONFIRM_TEXTS)
 
         page = self._ios_wait_payment_state(

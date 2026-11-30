@@ -278,6 +278,7 @@ class DriverUIFlow:
         raise TimeoutError("司机准备页恢复超时：历史列表返回未生效或仍为未知页；未重复返回或推进订单")
 
     def _read_page_value(self, endpoint, deadline):
+        """从页面 XML 中读取指定控件的值。"""
         timeout = min(20, self.args.step_timeout, deadline - time.monotonic())
         if timeout <= 0:
             raise DriverPageReadError("司机页面读取预算已耗尽，停止操作；不重滑或重提交")
@@ -487,6 +488,7 @@ class DriverUIFlow:
             self.client.click(*center(done))
 
     def _validate_login_settings(self, *, require_mobile=False):
+        """校验司机登录设置（手机号、验证码）是否完整。"""
         if require_mobile and not re.fullmatch(r"[0-9]{8}", self.args.mobile or ""):
             raise RuntimeError("司机自动登录需要8位测试手机号，请配置 HK_DRIVER_MOBILE 或 --mobile")
         if not re.fullmatch(r"[0-9]{6}", self.args.code or ""):

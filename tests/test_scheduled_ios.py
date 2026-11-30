@@ -56,6 +56,7 @@ def sandbox(tmp_path, monkeypatch):
     (10, 50, 0, False),
 ])
 def test_schedule_window_no_late_payments(hour, minute, second, expected):
+    # 调度窗口无延迟支付
     assert scheduled.in_schedule_window(datetime(2026, 11, 5, hour, minute, second)) is expected
 
 
@@ -72,6 +73,7 @@ def test_locked_mac_continues_without_unlocking(sandbox, locked):
 
 @pytest.mark.parametrize("field", ["logged_in", "ac_power"])
 def test_not_logged_in_or_battery_blocks_business(sandbox, field):
+    # 未登录或电池低阻断业务
     scheduled.mac_state.return_value[field] = False
     assert scheduled.run_scheduled() == 2
     scheduled.execute_batch.assert_not_called()
@@ -80,6 +82,7 @@ def test_not_logged_in_or_battery_blocks_business(sandbox, field):
 
 
 def test_afternoon_wake_does_not_make_up_orders(sandbox):
+    # 下午唤醒不补单
     sandbox.now = datetime(2026, 11, 5, 15, 0)
     assert scheduled.run_scheduled() == 0
     scheduled.mac_state.assert_not_called()
@@ -88,6 +91,7 @@ def test_afternoon_wake_does_not_make_up_orders(sandbox):
 
 
 def test_prepare_past_window_does_not_start(sandbox):
+    # 过窗口prepare不启动
     def prepare():
         sandbox.now = datetime(2026, 11, 5, 11, 0)
         return nullcontext()
@@ -100,6 +104,7 @@ def test_prepare_past_window_does_not_start(sandbox):
 
 @pytest.mark.parametrize("field", ["logged_in", "ac_power"])
 def test_session_or_power_changed_during_wake_blocks_business(sandbox, field):
+    # 唤醒中会话或电源变化阻断业务
     initial = {"logged_in": True, "locked": True, "ac_power": True}
     changed = {**initial, field: False}
     scheduled.mac_state.side_effect = [initial, changed]
@@ -110,6 +115,7 @@ def test_session_or_power_changed_during_wake_blocks_business(sandbox, field):
 
 @pytest.mark.parametrize("code", [0, 1, 2, 130, 143])
 def test_one_attempt_per_day_even_after_failure(sandbox, code):
+    # 每天一次尝试即使失败后
     scheduled.execute_batch.return_value = code
     assert scheduled.run_scheduled() == code
     assert scheduled.run_scheduled() == 0
@@ -120,6 +126,7 @@ def test_one_attempt_per_day_even_after_failure(sandbox, code):
 
 
 def test_marker_saved_before_any_real_order(sandbox):
+    # 标记在任何真实订单前保存
     def execute():
         record = json.loads((scheduled.REPORT_DIR / "ios_schedule_result.json").read_text())
         assert record["status"] == "started"
@@ -131,6 +138,7 @@ def test_marker_saved_before_any_real_order(sandbox):
 
 
 def test_crashed_previous_batch_not_repeated(sandbox):
+    # 崩溃的上一批次不重复
     scheduled.REPORT_DIR.mkdir()
     (scheduled.REPORT_DIR / "ios_schedule_result.json").write_text(
         json.dumps({"date": "2026-11-05", "status": "started"}))
@@ -139,6 +147,7 @@ def test_crashed_previous_batch_not_repeated(sandbox):
 
 
 def test_following_day_runs_new_batch_once(sandbox):
+    # 次日运行新批次一次
     assert scheduled.run_scheduled() == 0
     sandbox.now = datetime(2026, 11, 6, 14, 33)
     assert scheduled.run_scheduled() == 0
@@ -146,6 +155,7 @@ def test_following_day_runs_new_batch_once(sandbox):
 
 
 def test_simultaneous_schedule_refused(sandbox):
+    # 同时调度被拒绝
     scheduled.REPORT_DIR.mkdir()
     with (scheduled.REPORT_DIR / ".ios-scheduled.lock").open("a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -154,6 +164,7 @@ def test_simultaneous_schedule_refused(sandbox):
 
 
 def test_start_exception_keeps_attempt_marker(sandbox):
+    # 启动异常保留尝试标记
     scheduled.execute_batch.side_effect = OSError("private-error-detail")
     assert scheduled.run_scheduled() == 2
     assert scheduled.run_scheduled() == 0
@@ -161,12 +172,14 @@ def test_start_exception_keeps_attempt_marker(sandbox):
 
 
 def test_missing_interpreter_no_orders(sandbox):
+    # 缺少解释器不下单
     scheduled.PYTHON.unlink()
     assert scheduled.run_scheduled() == 2
     scheduled.execute_batch.assert_not_called()
 
 
 def test_default_cli_only_reads_mac_state(sandbox, monkeypatch):
+    # 默认CLI仅读Mac状态
     monkeypatch.setattr(scheduled.sys, "platform", "darwin")
     monkeypatch.setattr(scheduled.os, "getuid", lambda: 501)
     assert scheduled.main([]) == 0
@@ -176,6 +189,7 @@ def test_default_cli_only_reads_mac_state(sandbox, monkeypatch):
 
 
 def test_corrupt_attempt_record_does_not_erase_or_run(sandbox, monkeypatch):
+    # 损坏尝试记录不擦除不运行
     monkeypatch.setattr(scheduled.sys, "platform", "darwin")
     monkeypatch.setattr(scheduled.os, "getuid", lambda: 501)
     scheduled.REPORT_DIR.mkdir()
@@ -191,6 +205,7 @@ def test_corrupt_attempt_record_does_not_erase_or_run(sandbox, monkeypatch):
     (False, True, False, 501), (False, True, True, 502),
 ])
 def test_mac_system_fields_match_actual_contract(monkeypatch, array, locked, login, console_uid):
+    # Mac系统字段匹配实际契约
     payload = {"IOConsoleLocked": locked, "IOConsoleUsers": [{
         "kCGSSessionUserIDKey": 501, "kCGSSessionOnConsoleKey": True,
         "kCGSessionLoginDoneKey": login,
@@ -206,6 +221,7 @@ def test_mac_system_fields_match_actual_contract(monkeypatch, array, locked, log
 
 
 def test_hold_awake_released_after_batch_failure(monkeypatch):
+    # 批次失败后释放保持唤醒
     hold = Mock()
     hold.poll.return_value = None
     monkeypatch.setattr(scheduled.subprocess, "Popen", Mock(return_value=hold))
@@ -221,6 +237,7 @@ def test_hold_awake_released_after_batch_failure(monkeypatch):
 
 
 def test_caffeinate_failure_blocks_task_body(monkeypatch):
+    # caffeinate失败阻断任务体
     hold = Mock()
     hold.poll.return_value = 1
     monkeypatch.setattr(scheduled.subprocess, "Popen", Mock(return_value=hold))
@@ -234,6 +251,7 @@ def test_caffeinate_failure_blocks_task_body(monkeypatch):
 
 
 def test_signal_forwarded_to_existing_batch_no_restart(monkeypatch):
+    # 信号转发到已有批次不重启
     child = Mock(pid=9999)
     child.poll.return_value = None
     handlers = {}
@@ -261,6 +279,7 @@ def test_signal_forwarded_to_existing_batch_no_restart(monkeypatch):
 
 
 def test_launchd_manifest_no_immediate_run_or_failure_restart():
+    # launchd清单无立即运行或失败重启
     path = Path(scheduled.__file__).with_name("com.jryg.hk-ios.daily.plist")
     job = plistlib.loads(path.read_bytes())
     assert job["Label"] == scheduled.LABEL
@@ -276,6 +295,7 @@ def test_launchd_manifest_no_immediate_run_or_failure_restart():
 
 
 def test_installer_update_guards_and_backup_precede_reload():
+    # 安装更新保护和备份先于reload
     path = Path(scheduled.__file__).with_name("JRYG_install_daily_ios.sh")
     source = path.read_text()
     assert 'PYTHON="$PROJECT/.venv/bin/python"' in source
@@ -306,6 +326,7 @@ def test_installer_update_guards_and_backup_precede_reload():
     [], ["24:00"], ["12:60"], ["9:00"], ["00:00;id"], ["$(id)"], ["10:35", "extra"],
 ])
 def test_restricted_wake_rejects_bad_arguments_before_privileged_actions(arguments):
+    # 受限唤醒在特权操作前拒绝错误参数
     path = Path(scheduled.__file__).with_name("JRYG_set_daily_wake.sh")
     result = subprocess.run(["/bin/bash", str(path), *arguments], capture_output=True, text=True, timeout=3)
     assert result.returncode == 2
@@ -314,6 +335,7 @@ def test_restricted_wake_rejects_bad_arguments_before_privileged_actions(argumen
 
 
 def test_persistent_wake_authorization_is_single_command_and_root_owned():
+    # 持久唤醒授权单命令且root拥有
     path = Path(scheduled.__file__).with_name("JRYG_authorize_daily_wake.sh")
     source = path.read_text()
     assert 'HELPER="/Library/PrivilegedHelperTools/com.jryg.hk-ios.set-wake"' in source

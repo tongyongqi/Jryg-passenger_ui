@@ -23,6 +23,7 @@ def unlocked_device(monkeypatch):
 
 @pytest.mark.parametrize("source", ["config", "environment", "argument"])
 def test_driver_login_settings_priority(monkeypatch, source):
+    # 司机登录设置优先级
     from ui_framework.JRYG_config import SETTINGS
 
     monkeypatch.setitem(SETTINGS, "driver", {"mobile": PHONE, "code": CODE})
@@ -54,6 +55,7 @@ def driver(monkeypatch):
 
 @pytest.mark.parametrize("phase,method", [("login", "login"), ("code", "enter_code")])
 def test_driver_calls_existing_login_and_rereads(driver, phase, method):
+    # 司机调用已有登录并重读
     first, second = ET.Element("login"), ET.Element("home")
     driver.wait_for_entry_page = Mock(side_effect=[(first, phase), (second, "online")])
     driver.login = Mock()
@@ -66,6 +68,7 @@ def test_driver_calls_existing_login_and_rereads(driver, phase, method):
 
 
 def test_driver_already_online_skips_login_without_credentials(driver):
+    # 司机已在线无凭证跳过登录
     driver.args.mobile = driver.args.code = None
     driver.wait_for_entry_page = Mock(return_value=(ET.Element("home"), "online"))
     driver.login = Mock()
@@ -77,6 +80,7 @@ def test_driver_already_online_skips_login_without_credentials(driver):
 
 
 def test_driver_login_restores_existing_order_without_go_online(driver):
+    # 司机登录恢复已有订单不上线
     driver.wait_for_entry_page = Mock(side_effect=[(ET.Element("login"), "login"), (ET.Element("trip"), "pickup")])
     driver.login = Mock()
     assert driver.ensure_online(resume_existing=True) is True
@@ -85,6 +89,7 @@ def test_driver_login_restores_existing_order_without_go_online(driver):
 
 
 def test_driver_login_then_goes_online_once(driver):
+    # 司机登录后上线一次
     driver.wait_for_entry_page = Mock(side_effect=[(ET.Element("login"), "login"), (ET.Element("home"), "offline")])
     driver.login = Mock()
     driver.wait_for = Mock(return_value=(ET.Element("home"), "online"))
@@ -94,6 +99,7 @@ def test_driver_login_then_goes_online_once(driver):
 
 
 def test_driver_login_not_completed_stops_actions(driver):
+    # 司机登录未完成停止操作
     driver.wait_for_entry_page = Mock(return_value=(ET.Element("login"), "login"))
     driver.login = Mock()
     with pytest.raises(RuntimeError, match="未成功"):
@@ -104,6 +110,7 @@ def test_driver_login_not_completed_stops_actions(driver):
 
 @pytest.mark.parametrize("mobile,code", [(None, CODE), ("invalid", CODE), (PHONE, None), (PHONE, "bad")])
 def test_driver_bad_settings_no_sms_or_login_click(driver, mobile, code):
+    # 司机设置错误不发短信不点击登录
     driver.args.mobile, driver.args.code = mobile, code
     driver.wait_for_entry_page = Mock(return_value=(ET.Element("login"), "login"))
     driver.fill = Mock()
@@ -115,6 +122,7 @@ def test_driver_bad_settings_no_sms_or_login_click(driver, mobile, code):
 
 
 def test_driver_registration_entry_opens_then_uses_login_fields(driver):
+    # 司机注册入口打开后使用登录字段
     entry = ET.fromstring('<root><XCUIElementTypeButton label="登錄/註冊" visible="true" /></root>')
     form = ET.fromstring('<root><XCUIElementTypeTextField placeholderValue="請輸入手機號碼" visible="true" /></root>')
     driver.deadline = 100
@@ -131,6 +139,7 @@ def test_driver_registration_entry_opens_then_uses_login_fields(driver):
 
 
 def test_driver_code_submitted_once_without_business_action(driver):
+    # 司机验证码仅提交一次不执行业务
     root = ET.fromstring('<root>' + '<XCUIElementTypeCell x="0" y="0" width="20" height="20" visible="true" />' * 6 + '</root>')
     driver.wait_for = Mock()
     driver.enter_code(root)
@@ -171,6 +180,7 @@ LOGGED = page("****6789", "我的行程")
 
 
 def test_passenger_guest_home_login_once_then_verifies_account(passenger):
+    # 乘客游客首页登录一次后验证账户
     passenger.monitor.inspect.side_effect = [HOME, MINE_UNLOGGED, PHONE_PAGE, CODE_PAGE, HOME, LOGGED]
     with patch("ui_framework.JRYG_ios_ui_base.time.sleep"):
         assert passenger._ios_ui_login(tag="offline") is True
@@ -182,6 +192,7 @@ def test_passenger_guest_home_login_once_then_verifies_account(passenger):
 
 
 def test_passenger_logged_home_verifies_without_input(passenger):
+    # 乘客已登录首页无需输入验证
     passenger.monitor.inspect.side_effect = [HOME, HOME, LOGGED]
     assert passenger._ios_ensure_logged_in() is True
     passenger.client.send_keys.assert_not_called()
@@ -189,6 +200,7 @@ def test_passenger_logged_home_verifies_without_input(passenger):
 
 
 def test_passenger_logged_mine_skips_login_method(passenger):
+    # 乘客已登录我的跳过登录方法
     passenger.monitor.inspect.return_value = LOGGED
     passenger._ios_ui_login = Mock()
     assert passenger._ios_ensure_logged_in() is True
@@ -198,6 +210,7 @@ def test_passenger_logged_mine_skips_login_method(passenger):
 
 @pytest.mark.parametrize("current", [MINE_UNLOGGED, PHONE_PAGE, CODE_PAGE])
 def test_passenger_unlogged_delegates_existing_method(passenger, current):
+    # 乘客未登录委托已有方法
     passenger.monitor.inspect.return_value = current
     passenger._ios_ui_login = Mock(return_value=True)
     assert passenger._ios_ensure_logged_in(tag="check") is True
@@ -205,18 +218,21 @@ def test_passenger_unlogged_delegates_existing_method(passenger, current):
 
 
 def test_passenger_other_account_stops_without_switching(passenger):
+    # 乘客其他账户停止不切换
     passenger.monitor.inspect.return_value = page("****0000", "我的行程")
     assert passenger._ios_ensure_logged_in() is True
     passenger.client.send_keys.assert_not_called()
 
 
 def test_passenger_unknown_not_assumed_logged_in(passenger):
+    # 乘客未知页面不假定已登录
     passenger.monitor.inspect.return_value = page("未知页面")
     assert passenger._ios_ensure_logged_in() is False
     passenger.monitor.click_text.assert_not_called()
 
 
 def test_passenger_wrong_foreground_no_credential_input(passenger):
+    # 乘客前台错误不输入凭证
     passenger.client.http.get.return_value = SimpleNamespace(value={"bundleId": BUNDLE_ID})
     with pytest.raises(RuntimeError, match="不在前台"):
         passenger._ios_ensure_logged_in()
@@ -225,6 +241,7 @@ def test_passenger_wrong_foreground_no_credential_input(passenger):
 
 
 def test_passenger_sms_timeout_does_not_resend(passenger):
+    # 乘客短信超时不重发
     passenger.monitor.inspect.return_value = PHONE_PAGE
     passenger.monitor.wait_for.side_effect = AssertionError("timeout")
     with patch("ui_framework.JRYG_ios_ui_base.time.sleep"):
@@ -234,6 +251,7 @@ def test_passenger_sms_timeout_does_not_resend(passenger):
 
 
 def test_passenger_code_timeout_does_not_reenter_or_log_code(passenger, caplog):
+    # 乘客验证码超时不重进不记录
     passenger.monitor.inspect.return_value = CODE_PAGE
     passenger.monitor.wait_for.side_effect = AssertionError("timeout")
     with caplog.at_level("INFO"), patch("ui_framework.JRYG_ios_ui_base.time.sleep"):
@@ -244,6 +262,7 @@ def test_passenger_code_timeout_does_not_reenter_or_log_code(passenger, caplog):
 
 
 def test_passenger_input_transport_failure_not_retried(passenger):
+    # 乘客输入传输失败不重试
     passenger.monitor.inspect.return_value = CODE_PAGE
     passenger.client.send_keys.side_effect = OSError("connection lost")
     with pytest.raises(OSError):
@@ -252,6 +271,7 @@ def test_passenger_input_transport_failure_not_retried(passenger):
 
 
 def test_passenger_settings_can_be_overridden(passenger, monkeypatch):
+    # 乘客设置可被覆盖
     monkeypatch.setenv("HK_PASSENGER_MOBILE", "34567890")
     monkeypatch.setenv("HK_PASSENGER_UI_CODE", "765432")
     passenger.monitor.inspect.side_effect = [PHONE_PAGE, CODE_PAGE, page("****7890", "我的行程")]
@@ -261,6 +281,7 @@ def test_passenger_settings_can_be_overridden(passenger, monkeypatch):
 
 
 def test_login_failure_blocks_address_configuration(passenger):
+    # 登录失败阻断地址配置
     passenger._ios_prepare_passenger_app = Mock()
     passenger._ios_ensure_logged_in = Mock(return_value=False)
     passenger._ios_configure_addresses = Mock()
@@ -270,6 +291,7 @@ def test_login_failure_blocks_address_configuration(passenger):
 
 
 def test_login_failure_blocks_cleanup_before_any_order_action():
+    # 登录失败在任何订单操作前阻断清理
     flow = TestOrderBase()
     flow._ios_prepare_passenger_app = Mock()
     flow._ios_ensure_logged_in = Mock(return_value=False)
@@ -282,6 +304,7 @@ def test_login_failure_blocks_cleanup_before_any_order_action():
 
 
 def test_passenger_login_cache_skips_repeated_page_checks(passenger):
+    # 乘客登录缓存跳过重复页面检查
     passenger.monitor.inspect.side_effect = [HOME, HOME, LOGGED]
     assert passenger._ios_ensure_logged_in() is True
     checks = passenger.monitor.inspect.call_count
@@ -296,6 +319,7 @@ def test_passenger_login_cache_skips_repeated_page_checks(passenger):
 
 
 def test_passenger_login_cache_does_not_compare_account(passenger, monkeypatch):
+    # 乘客登录缓存不比较账户
     passenger.monitor.inspect.return_value = page("****0000", "我的行程")
     assert passenger._ios_ensure_logged_in() is True
     monkeypatch.setenv("HK_PASSENGER_MOBILE", "34567890")
@@ -306,6 +330,7 @@ def test_passenger_login_cache_does_not_compare_account(passenger, monkeypatch):
 
 
 def test_cached_login_still_checks_foreground(passenger):
+    # 缓存登录仍检查前台
     passenger._passenger_verified_phone = PHONE
     passenger.client.http.get.return_value = SimpleNamespace(value={"bundleId": BUNDLE_ID})
     with pytest.raises(RuntimeError, match="不在前台"):
@@ -316,6 +341,7 @@ def test_cached_login_still_checks_foreground(passenger):
 
 @pytest.mark.parametrize("current", [MINE_UNLOGGED, PHONE_PAGE, CODE_PAGE])
 def test_explicit_login_page_invalidates_cached_state(passenger, current):
+    # 显式登录页使缓存状态失效
     passenger._passenger_verified_phone = PHONE
     passenger.monitor.inspect.return_value = current
     assert passenger._ios_is_login_page() is True
@@ -326,6 +352,7 @@ def test_explicit_login_page_invalidates_cached_state(passenger, current):
 
 
 def test_guest_home_label_does_not_invalidate_cached_login(passenger):
+    # 游客首页标签不使缓存登录失效
     passenger._passenger_verified_phone = PHONE
     passenger.monitor.inspect.return_value = HOME
     assert passenger._ios_is_login_page() is False
@@ -334,6 +361,7 @@ def test_guest_home_label_does_not_invalidate_cached_login(passenger):
 
 @pytest.mark.parametrize("failure", ["missing_home", "timeout"])
 def test_login_cache_not_saved_when_return_home_fails(passenger, failure):
+    # 返回首页失败时不保存登录缓存
     passenger.monitor.inspect.return_value = LOGGED
     if failure == "missing_home":
         passenger.monitor.click_text.return_value = False
@@ -345,6 +373,7 @@ def test_login_cache_not_saved_when_return_home_fails(passenger, failure):
 
 
 def test_login_cache_reset_for_new_case(passenger):
+    # 新用例重置登录缓存
     passenger._passenger_verified_phone = PHONE
     assert getattr(iOSBase(), "_passenger_verified_phone", None) is None
     passenger.setup_method()
@@ -356,6 +385,7 @@ def test_login_cache_reset_for_new_case(passenger):
 
 @pytest.mark.parametrize("method", ["_ios_ensure_logged_in", "_ios_ui_login"])
 def test_active_order_records_login_without_personal_center(passenger, method):
+    # 活跃订单记录登录无需个人中心
     passenger.monitor.inspect.return_value = page("訂單進行中")
     assert getattr(passenger, method)() is True
     assert passenger._passenger_verified_phone == PHONE
@@ -365,6 +395,7 @@ def test_active_order_records_login_without_personal_center(passenger, method):
 
 @pytest.mark.parametrize("current", [HOME, page("確認呼叫")])
 def test_login_state_machine_reuses_confirmed_login(passenger, current):
+    # 登录状态机复用已确认登录
     passenger._passenger_verified_phone = PHONE
     passenger.monitor.inspect.return_value = current
     assert passenger._ios_ui_login() is True
@@ -419,6 +450,7 @@ def charter_flow(passenger, monkeypatch):
 
 @pytest.mark.parametrize("has_permission_dialog", [True, False])
 def test_charter_alipay_one_launch_login_and_order_sequence(charter_flow, has_permission_dialog):
+    # 包车Alipay单次启动登录和下单序列
     flow, events = charter_flow
     if not has_permission_dialog:
         def no_permission_dialog():
@@ -446,6 +478,7 @@ def test_charter_alipay_one_launch_login_and_order_sequence(charter_flow, has_pe
 
 
 def test_charter_login_failure_blocks_entire_order_flow(charter_flow):
+    # 包车登录失败阻断整个下单流程
     flow, _events = charter_flow
     flow._ios_ensure_logged_in = Mock(return_value=False)
     with pytest.raises(RuntimeError, match="自动登录失败"):
@@ -459,6 +492,7 @@ def test_charter_login_failure_blocks_entire_order_flow(charter_flow):
 
 
 def test_charter_payment_uncertain_never_relaunches_or_repays(charter_flow):
+    # 包车支付不确定不重启不重付
     flow, _events = charter_flow
     flow._ios_pay.side_effect = RuntimeError("payment result unknown")
     with pytest.raises(RuntimeError, match="payment result unknown"):
@@ -511,6 +545,7 @@ def meter_payment(monkeypatch):
 @pytest.mark.parametrize("entry", ["支付方式", "可選服務", "可选服务"])
 @pytest.mark.parametrize("attr", ["label", "name", "value"])
 def test_meter_payment_new_and_old_entry_waits_for_sheet(meter_payment, entry, attr):
+    # 打表支付新旧入口等待账单
     from ui_framework import JRYG_ios_ui_elements as elements
 
     flow = meter_payment
@@ -533,6 +568,7 @@ def test_meter_payment_new_and_old_entry_waits_for_sheet(meter_payment, entry, a
 
 @pytest.mark.parametrize("phase", ["entry", "panel", "returned"])
 def test_meter_payment_timeout_stops_without_reclicking(meter_payment, phase):
+    # 打表支付超时不重复点击
     flow = meter_payment
     route = payment_page("支付方式：本次已選擇電子支付", "確認呼叫")
     sheet = payment_page("請選擇本單支付方式", "Alipay HK", "確認選擇")
@@ -550,6 +586,7 @@ def test_meter_payment_timeout_stops_without_reclicking(meter_payment, phase):
 
 @pytest.mark.parametrize("unavailable", ["description_only", "hidden", "disabled"])
 def test_meter_payment_never_treats_description_as_alipay_option(meter_payment, unavailable):
+    # 打表支付不把描述当Alipay选项
     flow = meter_payment
     extras = {"hidden": ("Alipay HK",)} if unavailable == "hidden" else {"disabled": ("Alipay HK",)} if unavailable == "disabled" else {}
     sheet = payment_page("請選擇本單支付方式", "電子支付", "支持Alipay HK、信用卡或扣帳卡", "確認選擇", **extras)
@@ -562,6 +599,7 @@ def test_meter_payment_never_treats_description_as_alipay_option(meter_payment, 
 
 
 def test_meter_payment_foreground_guard_stops_all_clicks(meter_payment):
+    # 打表支付前台保护阻止所有点击
     flow = meter_payment
     flow.monitor.inspect.return_value = payment_page("支付方式", bundle="com.apple.springboard")
     with pytest.raises(RuntimeError, match="不在前台"):
@@ -570,6 +608,7 @@ def test_meter_payment_foreground_guard_stops_all_clicks(meter_payment):
 
 
 def test_meter_payment_missing_clickable_entry_is_not_channel_failure(meter_payment):
+    # 打表支付入口不可点击不视为渠道失败
     flow = meter_payment
     flow.monitor.inspect.return_value = payment_page("支付方式：本次已選擇電子支付", "確認呼叫")
     flow.client.return_value.exists = False
@@ -581,6 +620,7 @@ def test_meter_payment_missing_clickable_entry_is_not_channel_failure(meter_paym
 
 @pytest.mark.parametrize("channel", ["alipay", "bankcard"])
 def test_charter_cashier_still_selects_direct_channel(meter_payment, channel):
+    # 包车收银台仍选直接渠道
     flow = meter_payment
     flow.CAR_TYPE = "charter"
     flow._ios_select_meter_payment = Mock(side_effect=AssertionError("must not enter route sheet"))
@@ -606,6 +646,7 @@ def grouped_payment_page(description="支持Alipay HK、信用卡或扣帳卡", 
 
 @pytest.mark.parametrize("channel", ["alipay", "bankcard", "epayment", "cash"])
 def test_recorded_meter_group_preserves_final_channel(meter_payment, channel):
+    # 已记录打表组保留最终渠道
     flow = meter_payment
     flow.PAYMENT = channel
     sheet = grouped_payment_page()
@@ -626,6 +667,7 @@ def test_recorded_meter_group_preserves_final_channel(meter_payment, channel):
 
 @pytest.mark.parametrize("unavailable", ["unsupported", "negative", "outside_cell", "hidden", "disabled", "disabled_channel"])
 def test_meter_group_must_explicitly_support_requested_channel(meter_payment, unavailable):
+    # 打表组必须显式支持请求渠道
     description = "支持信用卡或扣帳卡" if unavailable == "unsupported" else "支持信用卡，不支持Alipay HK" if unavailable == "negative" else "支持Alipay HK、信用卡或扣帳卡"
     sheet = grouped_payment_page(
         "支持信用卡" if unavailable == "outside_cell" else description,
@@ -646,6 +688,7 @@ def test_meter_group_must_explicitly_support_requested_channel(meter_payment, un
 
 
 def test_meter_group_order_still_pays_alipay_only_after_driver_trip(charter_flow):
+    # 打表组订单仅在司机行程后付Alipay
     from ui_framework import JRYG_ios_ui_elements as elements
 
     flow, events = charter_flow
@@ -681,6 +724,7 @@ def test_meter_group_order_still_pays_alipay_only_after_driver_trip(charter_flow
 
 
 def test_meter_prefers_independent_alipay_when_group_also_exists(meter_payment):
+    # 打表优先选独立Alipay当组也存在时
     sheet = grouped_payment_page()
     ET.SubElement(sheet.root, "XCUIElementTypeStaticText", label="Alipay HK", visible="true", enabled="true")
     sheet = IOSPage(ET.tostring(sheet.root, encoding="unicode"))
@@ -695,6 +739,7 @@ def test_meter_prefers_independent_alipay_when_group_also_exists(meter_payment):
 
 
 def test_grouped_meter_postpayment_still_refuses_non_alipay_channel(meter_payment):
+    # 分组打表后付仍拒绝非Alipay渠道
     flow = meter_payment
     flow.monitor.inspect.return_value = payment_page("行程結束", "電子支付", "信用卡或扣帳卡", "確認支付")
     with pytest.raises(RuntimeError, match="未找到Alipay HK支付选项"):
@@ -705,6 +750,7 @@ def test_grouped_meter_postpayment_still_refuses_non_alipay_channel(meter_paymen
 
 @pytest.mark.parametrize("failure", ["支付失敗", "支付失败", "訂單已取消", "订单已取消"])
 def test_current_payment_failure_keeps_exact_snapshot_and_never_pays(meter_payment, failure):
+    # 当前支付失败保留快照不支付
     flow = meter_payment
     flow.PAYMENT, flow.FINAL_PAYMENT = "epayment", "alipay"
     flow.driver_ui = Mock(order_no="26B4JX7WECNW")
@@ -727,6 +773,7 @@ def test_current_payment_failure_keeps_exact_snapshot_and_never_pays(meter_payme
 
 @pytest.mark.parametrize("amount", ["0.10HKD", "5HKD", "999HKD"])
 def test_current_payment_waits_real_page_without_amount_comparison(meter_payment, amount):
+    # 当前支付等待真实页面不比较金额
     flow = meter_payment
     flow.monitor.inspect.side_effect = [payment_page("行程結束"), payment_page(amount, "確認支付", hidden=("訂單已取消",))]
     flow._ios_wait_current_payment("meter")
@@ -738,6 +785,7 @@ def test_current_payment_waits_real_page_without_amount_comparison(meter_payment
 
 
 def test_current_payment_unknown_page_times_out_with_evidence(meter_payment, monkeypatch):
+    # 当前支付未知页面超时留证
     from ui_framework.JRYG_config import SETTINGS
 
     monkeypatch.setitem(SETTINGS, "order_validation", {"completion_timeout": 0.5})
@@ -751,6 +799,7 @@ def test_current_payment_unknown_page_times_out_with_evidence(meter_payment, mon
 
 
 def test_current_payment_foreground_guard_saves_wrong_app_and_stops(meter_payment):
+    # 当前支付前台保护保存错误App并停止
     flow = meter_payment
     flow.monitor.inspect.return_value = payment_page("確認支付", bundle=BUNDLE_ID)
     with pytest.raises(RuntimeError, match="乘客App不在前台"):
@@ -761,6 +810,7 @@ def test_current_payment_foreground_guard_saves_wrong_app_and_stops(meter_paymen
 
 
 def test_current_payment_read_error_does_not_become_cancellation(meter_payment):
+    # 当前支付读取错误不变成取消
     flow = meter_payment
     error = RuntimeError("page read failed")
     flow.monitor.inspect.side_effect = error
@@ -773,6 +823,7 @@ def test_current_payment_read_error_does_not_become_cancellation(meter_payment):
 
 @pytest.mark.parametrize("phase", ["unpaid", "complete", "pickup"])
 def test_unpaid_driver_evidence_saved_before_returning_to_passenger(meter_payment, monkeypatch, phase):
+    # 未付司机证据保存后返回乘客端
     flow = meter_payment
     stop = "accepted" if phase == "pickup" else "submitted"
     monkeypatch.setenv("HK_DRIVER_UI_STOP_AFTER", stop)
@@ -790,6 +841,7 @@ def test_unpaid_driver_evidence_saved_before_returning_to_passenger(meter_paymen
 
 @pytest.mark.parametrize("batch", [False, True])
 def test_batch_new_order_guard_does_not_resume_previous_failed_trip(driver, batch, monkeypatch):
+    # 批次新订单保护不恢复上次失败行程
     flow = TestOrderBase()
     flow.batch_new_order_only = batch
     flow._resolve_driver_runtime = Mock(return_value=SimpleNamespace(wda_url="http://example.invalid"))
@@ -846,6 +898,7 @@ def test_batch_drain_failure_stops_without_new_order(driver):
 
 
 def test_retry_reopens_passenger_app_once_before_login_and_order(charter_flow):
+    # 重试在登录和下单前重启乘客App一次
     flow, events = charter_flow
     flow.batch_retry = True
     flow.test_order_flow()
@@ -857,6 +910,7 @@ def test_retry_reopens_passenger_app_once_before_login_and_order(charter_flow):
 
 
 def test_preorder_login_failure_remains_safe_to_retry(charter_flow):
+    # 预订单登录失败仍可安全重试
     flow, _events = charter_flow
     flow._ios_ensure_logged_in = Mock(return_value=False)
     with pytest.raises(RuntimeError, match="自动登录失败"):
@@ -868,6 +922,7 @@ def test_preorder_login_failure_remains_safe_to_retry(charter_flow):
 
 @pytest.mark.parametrize("car_type,payment", [("charter", "alipay"), ("meter", "cash")])
 def test_retry_is_disabled_before_first_call_even_if_tap_raises(charter_flow, car_type, payment):
+    # 首次调用前禁用重试即使tap抛异常
     flow, _events = charter_flow
     flow.CAR_TYPE, flow.PAYMENT = car_type, payment
     flow._click_call_and_check_login_then_retry = Mock(side_effect=RuntimeError("uncertain call"))
@@ -880,6 +935,7 @@ def test_retry_is_disabled_before_first_call_even_if_tap_raises(charter_flow, ca
 
 @pytest.mark.parametrize("label", ["取消訂單", "未完成訂單", "確認支付", "行程結束"])
 def test_retry_reopened_app_never_cancels_or_pays_existing_order(label):
+    # 重试重启App不取消不支付已有订单
     flow = TestOrderBase()
     flow.client = Mock()
     flow.retry_safe = True
@@ -900,6 +956,7 @@ def test_retry_reopened_app_never_cancels_or_pays_existing_order(label):
 @pytest.mark.parametrize("payment,stage", [("bankcard", "postpaid"), ("alipay", "postpaid"),
                                            ("bankcard", "submitted"), ("alipay", "submitted")])
 def test_public_payment_entry_disables_whole_case_retry(payment, stage):
+    # 公开支付入口禁用整用例重试
     flow = TestOrderBase()
     flow.retry_safe = True
     flow._ios_select_postpaid_channel = Mock()
@@ -911,6 +968,7 @@ def test_public_payment_entry_disables_whole_case_retry(payment, stage):
 
 
 def test_driver_preparation_failure_does_not_claim_retry_safety(charter_flow):
+    # 司机准备失败不声明重试安全
     flow, _events = charter_flow
     flow._driver_ui_go_online.side_effect = RuntimeError("driver state unknown")
     with pytest.raises(RuntimeError, match="driver state unknown"):
@@ -936,6 +994,7 @@ def postpaid_page(channel="Alipay HK", *, hidden=False, disabled=False, duplicat
 
 @pytest.mark.parametrize("payment,label", [("alipay", "Alipay HK"), ("bankcard", "信用卡或扣帳卡")])
 def test_postpaid_waits_channel_then_clicks_single_confirm_button(meter_payment, payment, label):
+    # 后付等待渠道后点击唯一确认按钮
     flow = meter_payment
     flow.monitor.inspect.side_effect = [payment_page("行程結束"), postpaid_page(label), postpaid_page(label)]
     flow._ios_select_postpaid_channel("postpaid", payment)
@@ -951,6 +1010,7 @@ def test_postpaid_waits_channel_then_clicks_single_confirm_button(meter_payment,
 
 @pytest.mark.parametrize("invalid", ["hidden", "disabled", "duplicate", "description"])
 def test_postpaid_unavailable_channel_never_uses_fallback_or_pays(meter_payment, invalid):
+    # 后付渠道不可用不用备选不支付
     flow = meter_payment
     kwargs = {invalid: True} if invalid != "description" else {"channel": "支持Alipay HK"}
     flow.monitor.inspect.return_value = postpaid_page(**kwargs)
@@ -964,6 +1024,7 @@ def test_postpaid_unavailable_channel_never_uses_fallback_or_pays(meter_payment,
 
 @pytest.mark.parametrize("invalid", ["foreground", "failed", "cancelled"])
 def test_postpaid_foreground_and_failure_protection_precedes_click(meter_payment, invalid):
+    # 后付前台和失败保护优先于点击
     flow = meter_payment
     flow.monitor.inspect.return_value = postpaid_page(
         bundle="com.apple.springboard" if invalid == "foreground" else PASSENGER_BUNDLE_ID,
@@ -974,6 +1035,7 @@ def test_postpaid_foreground_and_failure_protection_precedes_click(meter_payment
 
 
 def test_postpaid_confirm_response_error_does_not_click_again(meter_payment):
+    # 后付确认响应错误不重复点击
     flow = meter_payment
     flow.monitor.inspect.return_value = postpaid_page()
     flow.client.return_value.click.side_effect = [None, OSError("response lost")]

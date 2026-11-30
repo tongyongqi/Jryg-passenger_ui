@@ -53,6 +53,7 @@ def assert_no_actions(flow):
 
 
 def test_blank_checkout_timeout_is_distinct_and_waits_90_seconds(setup, caplog):
+    # 空白结账超时独特且等待90秒
     flow, clock = setup
     flow.client.http.get.return_value = SimpleNamespace(value=BLANK)
     with caplog.at_level("INFO"), pytest.raises(TimeoutError, match="安全結帳内容未加载") as caught:
@@ -65,6 +66,7 @@ def test_blank_checkout_timeout_is_distinct_and_waits_90_seconds(setup, caplog):
 
 
 def test_blank_checkout_can_load_after_previous_30_second_limit(setup):
+    # 空白结账可在之前30秒限制后加载
     flow, clock = setup
     flow.client.http.get.side_effect = lambda *args, **kwargs: SimpleNamespace(value=BLANK if clock.now < 40 else OTP)
     field, verify, placeholder = flow._ios_wait_otp_ready("sandbox")
@@ -76,6 +78,7 @@ def test_blank_checkout_can_load_after_previous_30_second_limit(setup):
 
 
 def test_source_requests_share_remaining_budget(setup):
+    # source请求共享剩余预算
     flow, clock = setup
     timeouts = []
 
@@ -94,6 +97,7 @@ def test_source_requests_share_remaining_budget(setup):
 
 @pytest.mark.parametrize("seconds", [0, -1, 181, float("nan"), float("inf"), "bad"])
 def test_invalid_wait_does_not_request_device(setup, seconds):
+    # 无效等待不请求设备
     flow, _clock = setup
     with pytest.raises(ValueError):
         flow._ios_wait_otp_ready("sandbox", wait_seconds=seconds)
@@ -103,6 +107,7 @@ def test_invalid_wait_does_not_request_device(setup, seconds):
 
 @pytest.mark.parametrize("label", ["Payment Failed", "Authentication Failed", "Incorrect OTP", "支付失敗"])
 def test_payment_failure_stops_immediately(setup, label):
+    # 支付失败立即停止
     flow, clock = setup
     root = ET.fromstring(BLANK)
     ET.SubElement(root, "XCUIElementTypeStaticText", label=label, visible="true")
@@ -116,6 +121,7 @@ def test_payment_failure_stops_immediately(setup, label):
 
 @pytest.mark.parametrize("kind", ["other_app", "alert"])
 def test_foreground_or_alert_blocks_otp(setup, kind):
+    # 前台或弹窗阻断OTP
     flow, _clock = setup
     root = ET.fromstring(OTP)
     if kind == "other_app":
@@ -130,6 +136,7 @@ def test_foreground_or_alert_blocks_otp(setup, kind):
 
 @pytest.mark.parametrize("kind", ["duplicate", "hidden", "disabled", "placeholder", "title", "secure"])
 def test_incomplete_or_ambiguous_form_never_selected(setup, kind):
+    # 不完整或歧义表单不被选中
     flow, _clock = setup
     root = ET.fromstring(OTP)
     parent = root.find("XCUIElementTypeOther")
@@ -155,6 +162,7 @@ def test_incomplete_or_ambiguous_form_never_selected(setup, kind):
 
 
 def test_transport_failure_logged_without_sensitive_exception_details(setup, caplog):
+    # 传输失败记录日志不含敏感异常详情
     flow, clock = setup
     secret = "private-payment-reference"
     flow.client.http.get.side_effect = OSError(secret)
@@ -167,6 +175,7 @@ def test_transport_failure_logged_without_sensitive_exception_details(setup, cap
 
 
 def test_incomplete_xml_only_waits_without_actions(setup):
+    # 不完整XML仅等待不操作
     flow, _clock = setup
     flow.client.http.get.side_effect = [SimpleNamespace(value="<broken"), SimpleNamespace(value=OTP)]
     field, _verify, _placeholder = flow._ios_wait_otp_ready("sandbox", wait_seconds=1)
@@ -188,6 +197,7 @@ def ready_flow(flow, monkeypatch):
 
 
 def test_verified_otp_submitted_once_no_coordinate_or_global_input(setup, monkeypatch, caplog):
+    # 已验证OTP仅提交一次无坐标或全局输入
     flow, _clock = setup
     ready_flow(flow, monkeypatch)
     with caplog.at_level("INFO"):
@@ -203,6 +213,7 @@ def test_verified_otp_submitted_once_no_coordinate_or_global_input(setup, monkey
 
 @pytest.mark.parametrize("failure", ["clear", "input", "submit"])
 def test_uncertain_action_response_never_retried(setup, monkeypatch, failure):
+    # 不确定操作响应不重试
     flow, _clock = setup
     ready_flow(flow, monkeypatch)
     method = {"clear": flow.field.clear_text, "input": flow.field.set_text, "submit": flow.button.tap}[failure]
@@ -217,6 +228,7 @@ def test_uncertain_action_response_never_retried(setup, monkeypatch, failure):
 
 
 def test_wrong_value_readback_prevents_verify(setup, monkeypatch):
+    # 错误回读值阻止验证
     flow, _clock = setup
     ready_flow(flow, monkeypatch)
     flow.field.set_text.side_effect = lambda _value: setattr(flow.field, "value", "******")

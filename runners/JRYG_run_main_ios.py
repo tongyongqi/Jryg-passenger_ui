@@ -400,12 +400,15 @@ def run_batch(case_files, extra_args, *, run_case=None, report_dir=None, platfor
                     print(f"[批次接口清单] {merge_catalogs(batch_dir, api_config)}", flush=True)
                 except (Exception, KeyboardInterrupt) as exc:
                     print(f"[接口报告] 汇总失败（{type(exc).__name__}），不影响 UI 测试退出码。", flush=True)
-            # if platform == "ios":
-            #     try:
-            #         from ui_framework.JRYG_dingtalk_report import notify_batch
-            #         notify_batch(summary_file)
-            #     except (Exception, KeyboardInterrupt) as exc:
-            #         print(f"[钉钉报告] 通知异常（{type(exc).__name__}），不影响测试退出码，不自动重发。", flush=True)
+            if platform == "ios":
+                try:
+                    os.environ["HK_IOS_DINGTALK_ENABLED"] = (
+                        "1" if SETTINGS.get("dingtalk", {}).get("enabled", True) else "0"
+                    )
+                    from ui_framework.JRYG_dingtalk_report import notify_batch
+                    notify_batch(summary_file)
+                except (Exception, KeyboardInterrupt) as exc:
+                    print(f"[钉钉报告] 通知异常（{type(exc).__name__}），不影响测试退出码，不自动重发。", flush=True)
         return exit_code
 
 

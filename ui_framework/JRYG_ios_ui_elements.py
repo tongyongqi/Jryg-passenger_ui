@@ -204,13 +204,12 @@ COUPON_FALLBACK_COORD = (0.85, 0.8)
 COUPON_TARGET_TEXTS = ["100元优惠卷", "100元优惠券", "100", "100元"]
 
 # ==================== 测试数据 ====================
-# 唯一起点为铜锣湾；港版页面兼容繁体名称，终点保持不变。
-DEFAULT_START_ADDRESS = "铜锣湾"
-START_ADDRESS_NAMES = (DEFAULT_START_ADDRESS, "銅鑼灣")
-# App会把"铜锣湾"解析成湾仔区铜锣湾地铁站的出入口（如"铜锣湾地铁站D2出口"），
-# 该解析是App对输入地址的稳定结果，路线核验按前缀接受，不再当作输入地址使用。
-START_ROUTE_PREFIXES = ("铜锣湾", "銅鑼灣")
-DEFAULT_END_ADDRESS = "大谭郊野公园"
+# 唯一起点为香港日本人学校；港版页面兼容繁体名称，终点为铜锣湾地铁站。
+DEFAULT_START_ADDRESS = "香港日本人学校"
+START_ADDRESS_NAMES = (DEFAULT_START_ADDRESS, "香港日本人學校")
+# App 搜索"香港日本人学校"匹配宝马山校址
+START_ROUTE_PREFIXES = ("香港日本人学校", "香港日本人學校")
+DEFAULT_END_ADDRESS = "铜锣湾地铁站"
 
 # 距离太近时的备选终点（按优先级排列，依次切换直到下单成功）
 FALLBACK_END_ADDRESSES = ["銅鑼灣", "中環", "尖沙咀"]

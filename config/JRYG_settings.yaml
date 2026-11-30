@@ -30,6 +30,10 @@ driver_api:
   enabled: true
   base_url: "http://driver-test.sunlightmobility.hk"
 
+# 钉钉报告开关：false 暂停发送，true 恢复发送（定时与手动批次均受此控制）
+dingtalk:
+  enabled: false
+
 packages:
   passenger_hk: "com.sunlightmobility.client"
 
@@ -42,5 +46,5 @@ order_validation:
   completion_timeout: 90
   total_timeout: 900
   # 起终点搜索结果可接受的真实名称，用于Android共享路线匹配。
-  start_names: ["铜锣湾", "銅鑼灣"]
-  end_names: ["香港大學"]
+  start_names: ["香港日本人学校", "香港日本人學校"]
+  end_names: ["銅鑼灣地鐵站", "铜锣湾地铁站"]

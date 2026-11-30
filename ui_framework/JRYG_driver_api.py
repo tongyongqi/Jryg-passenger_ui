@@ -93,13 +93,13 @@ POLLING_INTERVAL = 2
 # 派单轮询最大等待（秒），与 order_validation.dispatch_timeout 对齐
 POLLING_MAX_WAIT = 90
 
-# 司机定位坐标（香港铜锣湾地铁站）
-# 铜锣湾地铁站：22.2839N, 114.1919E
-DRIVER_LATITUDE = "22.2839"
-DRIVER_LONGITUDE = "114.1919"
-# 目的地坐标（大谭郊野公园，用于 arrive_destination 时更新位置）
-DEST_LATITUDE = "22.2544"
-DEST_LONGITUDE = "114.2097"
+# 司机定位坐标（香港日本人学校·宝马山校址）
+# 香港日本人学校：22.2849N, 114.2019E
+DRIVER_LATITUDE = "22.2849"
+DRIVER_LONGITUDE = "114.2019"
+# 目的地坐标（铜锣湾地铁站，用于 arrive_destination 时更新位置）
+DEST_LATITUDE = "22.2839"
+DEST_LONGITUDE = "114.1919"
 # 城市 ID（香港=514）
 CITY_ID = "514"
 # 设备标识（模拟）
@@ -219,49 +219,60 @@ class DriverAPI:
         """发送 POST 表单请求。
 
         自动添加 nonce、生成签名、发送请求、解析响应。
+        遇到 10301 Token无效时自动重新登录一次并重发，不中断流程。
         """
-        url = f"{self.base_url}{uri}"
-        sign_params = dict(body)
-        nonce = str(int(time.time() * 1000))
-        sign_params["nonce"] = nonce
-        sign = _generate_sign(sign_params)
-
-        final_body = dict(body)
-        final_body["nonce"] = nonce
-        headers = self._build_headers(sign=sign)
-
-        logger.info("【司机接口】POST %s | body=%s | sign=%s", uri, final_body, sign)
-        try:
-            resp = self.session.post(url, data=final_body, headers=headers, timeout=timeout)
-        except requests.exceptions.ConnectionError as e:
-            raise RuntimeError(f"无法连接 {self.base_url}: {e}") from e
-
-        logger.info("【司机接口】响应 status=%d | body=%s", resp.status_code, resp.text[:200])
-        return self._parse_response(resp)
+        def _do():
+            url = f"{self.base_url}{uri}"
+            sign_params = dict(body)
+            nonce = str(int(time.time() * 1000))
+            sign_params["nonce"] = nonce
+            sign = _generate_sign(sign_params)
+            final_body = dict(body)
+            final_body["nonce"] = nonce
+            headers = self._build_headers(sign=sign)
+            logger.info("【司机接口】POST %s | body=%s | sign=%s", uri, final_body, sign)
+            try:
+                resp = self.session.post(url, data=final_body, headers=headers, timeout=timeout)
+            except requests.exceptions.ConnectionError as e:
+                raise RuntimeError(f"无法连接 {self.base_url}: {e}") from e
+            logger.info("【司机接口】响应 status=%d | body=%s", resp.status_code, resp.text[:200])
+            return self._parse_response(resp)
+        return self._with_token_retry(_do)
 
     def _get(self, uri, query_params=None, timeout=DEFAULT_TIMEOUT):
         """发送 GET 请求。
 
         自动添加 nonce、生成签名、发送请求、解析响应。
+        遇到 10301 Token无效时自动重新登录一次并重发，不中断流程。
         """
-        url = f"{self.base_url}{uri}"
-        sign_params = dict(query_params or {})
-        nonce = str(int(time.time() * 1000))
-        sign_params["nonce"] = nonce
-        sign = _generate_sign(sign_params)
+        def _do():
+            url = f"{self.base_url}{uri}"
+            sign_params = dict(query_params or {})
+            nonce = str(int(time.time() * 1000))
+            sign_params["nonce"] = nonce
+            sign = _generate_sign(sign_params)
+            send_params = dict(query_params or {})
+            send_params["nonce"] = nonce
+            headers = self._build_headers(sign=sign)
+            logger.info("【司机接口】GET %s | params=%s | sign=%s", uri, query_params, sign)
+            try:
+                resp = self.session.get(url, params=send_params, headers=headers, timeout=timeout)
+            except requests.exceptions.ConnectionError as e:
+                raise RuntimeError(f"无法连接 {self.base_url}: {e}") from e
+            logger.info("【司机接口】响应 status=%d | body=%s", resp.status_code, resp.text[:200])
+            return self._parse_response(resp)
+        return self._with_token_retry(_do)
 
-        send_params = dict(query_params or {})
-        send_params["nonce"] = nonce
-        headers = self._build_headers(sign=sign)
-
-        logger.info("【司机接口】GET %s | params=%s | sign=%s", uri, query_params, sign)
+    def _with_token_retry(self, action):
+        """执行请求，遇到 10301 Token无效时自动重新登录一次后重试。"""
         try:
-            resp = self.session.get(url, params=send_params, headers=headers, timeout=timeout)
-        except requests.exceptions.ConnectionError as e:
-            raise RuntimeError(f"无法连接 {self.base_url}: {e}") from e
-
-        logger.info("【司机接口】响应 status=%d | body=%s", resp.status_code, resp.text[:200])
-        return self._parse_response(resp)
+            return action()
+        except RuntimeError as exc:
+            if "10301" in str(exc):
+                logger.warning("【司机接口】返回 Token无效，重新登录后重试")
+                self.login()
+                return action()
+            raise
 
     def _parse_response(self, resp):
         """解析 HTTP 响应为 JSON 并校验业务码。"""
@@ -334,6 +345,27 @@ class DriverAPI:
         logger.info("【司机接口】登录成功，token 已获取")
         return token
 
+    def login_as_mobile(self, mobile, code=None):
+        """用指定手机号登录司机端（用于订单派给其他司机时接管操作）。
+
+        复用 login() 的流程，但使用传入的 mobile 而非 self.mobile。
+        登录后替换 self.token / self.mobile，后续 serviceChange / confirmBill
+        都将以该司机身份执行。
+
+        :param mobile: 司机手机号（8 位，不含区号）
+        :param code: 验证码；留空使用 self.code（测试环境固定 123456）
+        :return: token 字符串
+        """
+        code = code or self.code or "123456"
+        old_mobile = self.mobile
+        self.mobile = mobile
+        try:
+            token = self.login()
+        except Exception:
+            self.mobile = old_mobile
+            raise
+        return token
+
     # ==================== 出车 ====================
 
     def go_online(self):
@@ -341,8 +373,10 @@ class DriverAPI:
 
         POST /driverApi/home/v1/handleWorkStatus
         参数：car_id=0&event_source=1&lat=xxx&lng=xxx&nonce=xxx&status=1
+
+        token 过期（10301）由底层 _post/_get 统一自动重新登录处理。
         """
-        logger.info("【司机接口】出车（上线听单），定位：铜锣湾地铁站(%s, %s)", DRIVER_LATITUDE, DRIVER_LONGITUDE)
+        logger.info("【司机接口】出车（上线听单），定位：香港日本人学校(%s, %s)", DRIVER_LATITUDE, DRIVER_LONGITUDE)
         data = self._post(PATH_HANDLE_WORK_STATUS, {
             "car_id": "0",
             "event_source": "1",

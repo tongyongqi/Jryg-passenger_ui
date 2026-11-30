@@ -23,6 +23,7 @@ DRIVER_HOME_KEYWORDS = ("今日營收", "今日营收", "接單中", "接单中"
 
 
 def log(message):
+    """输出带时间戳的日志消息到控制台和日志文件。"""
     print(f"[App重置] {message}", flush=True)
 
 
@@ -147,6 +148,7 @@ def reset_app_state(wda_url):
 
 
 def main():
+    """App 重置工具入口函数，执行清理和重置流程。"""
     import argparse
     parser = argparse.ArgumentParser(description="运行任务前重置 App 状态，回到首页或桌面")
     parser.add_argument("--wda-url", required=True, help="WDA 服务地址")

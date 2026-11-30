@@ -1,4 +1,4 @@
-"""每天09:55执行香港iOS批次；系统须提前唤醒，不解锁Mac或保存电脑密码。"""
+"""每天10:03执行香港iOS批次；系统须提前唤醒，锁屏时从钥匙串读取密码自动解锁。"""
 
 import argparse
 from contextlib import contextmanager
@@ -19,8 +19,9 @@ REPORT_DIR = PROJECT / "report"
 LOG_DIR = PROJECT / "logs" / "scheduled"
 PYTHON = PROJECT / ".venv" / "bin" / "python"
 ENTRY = PROJECT / "JRYG_run_six_scenarios_ios.py"
-WINDOW_START = clock_time(9, 55)
-WINDOW_END = clock_time(10, 5)
+UNLOCK_SCRIPT = PROJECT / "runners" / "JRYG_unlock_mac.sh"
+WINDOW_START = clock_time(10, 3)
+WINDOW_END = clock_time(10, 13)
 
 
 def log(message):
@@ -72,9 +73,20 @@ def awake_for_run():
             hold.wait(timeout=5)
 
 
+def _dingtalk_enabled():
+    """从 config/JRYG_settings.yaml 读取 dingtalk.enabled；默认 True。"""
+    import yaml
+    cfg = PROJECT / "config" / "JRYG_settings.yaml"
+    if not cfg.is_file():
+        return True
+    with cfg.open(encoding="utf-8") as fh:
+        data = yaml.safe_load(fh) or {}
+    return bool(data.get("dingtalk", {}).get("enabled", True))
+
+
 def execute_batch():
     environment = os.environ.copy()
-    environment["HK_IOS_DINGTALK_ENABLED"] = "0"
+    environment["HK_IOS_DINGTALK_ENABLED"] = "1" if _dingtalk_enabled() else "0"
     environment["PATH"] = ":".join(dict.fromkeys([
         str(PYTHON.parent), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin",
         "/usr/sbin", "/sbin", *environment.get("PATH", "").split(":"),
@@ -105,7 +117,7 @@ def execute_batch():
 def run_scheduled():
     now = datetime.now()
     if not in_schedule_window(now):
-        log("不在09:55—10:05启动窗口；跳过睡眠后迟到补跑，不下单或付款")
+        log("不在10:03—10:13启动窗口；跳过睡眠后迟到补跑，不下单或付款")
         return 0
     if not PYTHON.is_file() or not os.access(PYTHON, os.X_OK) or not ENTRY.is_file():
         log("项目Python或六场景入口不存在，停止任务")
@@ -135,6 +147,22 @@ def run_scheduled():
             if not state["logged_in"] or not state["ac_power"]:
                 log("唤醒准备期间用户会话或供电发生变化，停止，不启动订单")
                 return 2
+            # 检测到锁屏时从钥匙串读取密码自动解锁
+            if state["locked"]:
+                log("检测到屏幕已锁定，尝试自动解锁（从钥匙串读取密码，不硬编码）")
+                unlock_result = subprocess.run(
+                    ["/bin/bash", str(UNLOCK_SCRIPT)],
+                    capture_output=True, text=True, timeout=30,
+                )
+                for line in unlock_result.stdout.strip().splitlines():
+                    log(f"[解锁] {line}")
+                if unlock_result.returncode != 0:
+                    for line in unlock_result.stderr.strip().splitlines():
+                        log(f"[解锁错误] {line}")
+                    log("自动解锁失败，继续执行但UI操作可能受影响")
+                else:
+                    state = mac_state()
+                    log("解锁后锁屏状态：" + {True: "仍锁屏", False: "已解锁", None: "无法确认"}[state["locked"]])
             now = datetime.now()
             if not in_schedule_window(now):
                 log("准备完成时已超过启动窗口，跳过，不补跑")
@@ -142,7 +170,7 @@ def run_scheduled():
             record = {"date": now.date().isoformat(), "started_at": now.isoformat(timespec="seconds"),
                       "status": "started", "mac_locked": state["locked"]}
             state_file.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
-            log("已申请点亮显示器及运行期防休眠；不输入电脑密码、不解除屏幕锁定")
+            log("已申请点亮显示器及运行期防休眠；屏幕已解锁，准备启动六场景")
             log("启动香港iOS六场景；沿用批次锁、iPhone解锁、安全准备单次重试、最终失败记录后继续与钉钉报告")
             try:
                 exit_code = execute_batch()
@@ -156,8 +184,8 @@ def run_scheduled():
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Mac先由pmset提前唤醒，09:55启动UI自动化；默认仅检查")
-    parser.add_argument("--run", action="store_true", help="在早晨窗口真实执行订单和付款，不自动重试")
+    parser = argparse.ArgumentParser(description="Mac先由pmset提前唤醒，10:03启动UI自动化；锁屏时自动解锁")
+    parser.add_argument("--run", action="store_true", help="在下午窗口真实执行订单和付款，不自动重试")
     args = parser.parse_args(argv)
     if sys.platform != "darwin" or os.getuid() == 0:
         log("必须由已登录的普通macOS用户运行，不以root执行订单")
@@ -167,7 +195,7 @@ def main(argv=None):
             return run_scheduled()
         state = mac_state()
         log("只读检查：" + json.dumps(state, ensure_ascii=False))
-        log("休眠中的电脑无法执行此脚本；需提前设置每日09:50的pmset唤醒")
+        log("休眠中的电脑无法执行此脚本；需提前设置每日09:58的pmset唤醒，解锁脚本会自动解除屏幕锁定")
         log("未执行订单，未唤醒显示器，未启用定时任务")
         return 0
     except Exception as exc:

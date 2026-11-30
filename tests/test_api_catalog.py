@@ -39,6 +39,7 @@ def build(rows, steps, config, role="passenger"):
 
 
 def test_recorder_nested_failed_steps_redact_exception_and_reset(tmp_path):
+    # 嵌套失败步骤脱敏异常并重置录制器
     recorder = UIRecorder(tmp_path)
     with recorder.activate("case.py::test"):
         with pytest.raises(RuntimeError):
@@ -58,6 +59,7 @@ def test_recorder_nested_failed_steps_redact_exception_and_reset(tmp_path):
 
 
 def test_recorder_interruption_and_repeat_directory(tmp_path):
+    # 录制中断和重复目录处理
     for _ in range(2):
         recorder = UIRecorder(tmp_path)
         with recorder.activate("case"):
@@ -69,6 +71,7 @@ def test_recorder_interruption_and_repeat_directory(tmp_path):
 
 
 def test_recorder_file_error_never_replays_action(tmp_path):
+    # 录制文件错误不重放操作
     blocker = tmp_path / "not_a_directory"
     blocker.write_text("x")
     recorder = UIRecorder(blocker)
@@ -80,6 +83,7 @@ def test_recorder_file_error_never_replays_action(tmp_path):
 
 
 def test_wrapper_restores_inherited_method_without_recording_input(tmp_path):
+    # 包装器恢复继承方法不录制输入
     calls = []
 
     class Parent:
@@ -100,6 +104,7 @@ def test_wrapper_restores_inherited_method_without_recording_input(tmp_path):
 
 
 def test_real_plugin_lifecycle_records_steps_and_restores_methods(tmp_path, monkeypatch):
+    # 真实插件生命周期录制步骤并恢复方法
     from ui_framework.JRYG_order_flow import TestOrderBase
     calls = []
 
@@ -140,11 +145,13 @@ def test_real_plugin_lifecycle_records_steps_and_restores_methods(tmp_path, monk
     {"request_uri": "/session/test/source"},
 ])
 def test_filters_internal_other_client_other_account_and_old_logs(changes, steps, config):
+    # 过滤内部/其他客户端/其他账户/旧日志
     records, notes = build([api(**changes)], steps, config)
     assert records == [] and notes
 
 
 def test_utc_and_nested_time_window_and_request_time(steps, config):
+    # UTC和嵌套时间窗口及请求时间
     outer = dict(steps[0], step_id="outer", name="下单并等待结果",
                  started_at="2026-11-17T09:59:50+08:00", finished_at="2026-11-17T10:00:20+08:00")
     row = api(time="2026-11-17T02:00:10Z", request_time="2026-11-17T02:00:01Z")
@@ -155,11 +162,13 @@ def test_utc_and_nested_time_window_and_request_time(steps, config):
 
 @pytest.mark.parametrize("value", ["2026-11-17T10:00:01.468+0800", "2026-11-17T02:00:01Z", "2026-11-17T10:00:01"])
 def test_real_log_timestamp_formats(value):
+    # 真实日志时间戳格式校验
     parsed = catalog.parse_time(value)
     assert parsed is not None and parsed.tzinfo is not None
 
 
 def test_verified_driver_identity_includes_requests_without_mobile(steps, config):
+    # 已验证司机身份包含无手机号的请求
     driver_steps = [dict(steps[0], role="driver")]
     seed = api(driver_id=31)
     same_account = api(driver_id=31, mobile="", trace_id="other", request_uri="/driverApi/online")
@@ -169,6 +178,7 @@ def test_verified_driver_identity_includes_requests_without_mobile(steps, config
 
 
 def test_remote_awk_keeps_only_bounded_ios_api_window(tmp_path):
+    # 远程awk仅保留有界iOS API窗口
     import subprocess
     path = tmp_path / "entry.log"
     rows = [api(request_id="one"), api(category="http"), api(user_agent="YGPassenger(Android)"),
@@ -180,6 +190,7 @@ def test_remote_awk_keeps_only_bounded_ios_api_window(tmp_path):
 
 
 def test_trace_seed_and_deduplicate_replicas(steps, config):
+    # 追踪种子和去重副本
     seed = api(category="middleware-encryptPrepare")
     entry = api(mobile="", request_id="request-a")
     dataset = logs(seed, entry) + [("passenger", "replica", json.dumps(entry))]
@@ -188,18 +199,21 @@ def test_trace_seed_and_deduplicate_replicas(steps, config):
 
 
 def test_request_query_can_match_login_without_mobile_field(steps, config):
+    # 请求查询可匹配无mobile字段的登录
     row = api(mobile="", request_query="mobile=80000001&code=123456")
     records, _ = build([row], steps, config)
     assert len(records) == 1
 
 
 def test_response_phone_does_not_identify_requester(steps, config):
+    # 响应电话不标识请求者
     row = api(mobile="80000002", response={"mobile": "80000001"})
     records, _ = build([row], steps, config)
     assert records == []
 
 
 def test_same_path_keeps_distinct_methods_and_roles(steps, config):
+    # 相同路径区分方法和角色
     driver_steps = [dict(steps[0], role="driver", step_id="driver-step")]
     dataset = logs(api(), api(request_method="GET", trace_id="trace-b")) + logs(api(), role="driver")
     records, _ = catalog.build_catalog(dataset, [*steps, *driver_steps],
@@ -208,6 +222,7 @@ def test_same_path_keeps_distinct_methods_and_roles(steps, config):
 
 
 def test_bad_json_missing_status_and_nearby_time_not_faked(steps, config):
+    # 错误JSON缺失状态和邻近时间不伪造
     dataset = logs(api(time="2026-11-17T10:00:04+08:00", response_status=None))
     dataset[0] = (dataset[0][0], dataset[0][1], dataset[0][2] + '\n{"broken"')
     records, notes = catalog.build_catalog(dataset, steps, {"passenger": {"80000001"}}, config)
@@ -224,10 +239,12 @@ def test_bad_json_missing_status_and_nearby_time_not_faked(steps, config):
     ("/unsafe%0Apath", None),
 ])
 def test_safe_path(uri, expected):
+    # 安全路径校验
     assert catalog.safe_path(uri) == expected
 
 
 def test_reports_only_allowlisted_fields_and_unknown_purpose(tmp_path, steps, config):
+    # 仅报告白名单字段和未知用途
     row = api(request_uri="/api/unconfirmed?token=secret-token", access_token="secret-token",
               headers={"Cookie": "secret-cookie"}, request_body={"code": "123456", "card": "9999999999999999"})
     records, notes = build([row], steps, config)
@@ -242,6 +259,7 @@ def test_reports_only_allowlisted_fields_and_unknown_purpose(tmp_path, steps, co
 
 
 def test_merge_counts_and_evidence(tmp_path, steps, config):
+    # 合并计数和证据
     records, notes = build([api()], steps, config)
     for index in (1, 2):
         catalog.write_catalog(tmp_path / f"{index:02d}_api", records, notes, config)
@@ -251,6 +269,7 @@ def test_merge_counts_and_evidence(tmp_path, steps, config):
 
 
 def test_backend_selects_only_all_entry_replicas_and_marks_cap(config):
+    # 后端仅选择所有入口副本并标记上限
     backend = catalog.TraceQueryBackend.__new__(catalog.TraceQueryBackend)
     backend.config = config
     pod_names = ["passenger-ab12-cd34", "passenger-ab12-ef56", "passenger-service-ab12-gh78",
@@ -265,6 +284,7 @@ def test_backend_selects_only_all_entry_replicas_and_marks_cap(config):
 
 
 def test_backend_nonzero_exit_does_not_expose_stderr(monkeypatch, config):
+    # 后端非零退出不暴露stderr
     backend = catalog.TraceQueryBackend.__new__(catalog.TraceQueryBackend)
     backend.config, backend.kubeconfig, backend.deadline = config, "config", float("inf")
     monkeypatch.setattr(catalog.subprocess, "run", Mock(return_value=SimpleNamespace(returncode=1, stderr="secret", stdout="")))
@@ -274,6 +294,7 @@ def test_backend_nonzero_exit_does_not_expose_stderr(monkeypatch, config):
 
 
 def test_capture_failure_still_writes_steps_and_report(tmp_path, monkeypatch, config):
+    # 捕获失败仍写入步骤和报告
     plugin = UITracePlugin(tmp_path)
     with plugin.recorder.activate("case"):
         with ui_step("确认支付", "passenger"):
@@ -285,6 +306,7 @@ def test_capture_failure_still_writes_steps_and_report(tmp_path, monkeypatch, co
 
 
 def test_collect_only_never_enables_capture(monkeypatch):
+    # 仅收集模式不启用捕获
     from runners import JRYG_run_main_ios as runner
     monkeypatch.setattr(runner, "init_all_dirs", Mock())
     monkeypatch.setattr(runner.pytest, "main", Mock(return_value=0))
@@ -294,6 +316,7 @@ def test_collect_only_never_enables_capture(monkeypatch):
 
 
 def test_runner_report_failure_preserves_ui_exit(tmp_path, monkeypatch, config):
+    # 运行器报告失败保留UI退出码
     from runners import JRYG_run_main_ios as runner
     monkeypatch.setattr(runner, "init_all_dirs", Mock())
     monkeypatch.setattr(runner.pytest, "main", Mock(return_value=7))
@@ -306,6 +329,7 @@ def test_runner_report_failure_preserves_ui_exit(tmp_path, monkeypatch, config):
 
 @pytest.mark.parametrize("args", [[], ["--no-api-catalog"]])
 def test_bad_or_disabled_config_does_not_block_ui_run(monkeypatch, args):
+    # 错误或禁用配置不阻断UI运行
     from runners import JRYG_run_main_ios as runner
     monkeypatch.setattr(runner, "init_all_dirs", Mock())
     monkeypatch.setattr(runner.pytest, "main", Mock(return_value=1))
@@ -317,6 +341,7 @@ def test_bad_or_disabled_config_does_not_block_ui_run(monkeypatch, args):
 
 
 def test_batch_propagates_capture_and_does_not_query_in_parent(tmp_path, monkeypatch, config):
+    # 批次传播捕获不在父级查询
     from runners import JRYG_run_main_ios as runner
     monkeypatch.setenv("HK_DRIVER_UI_STOP_AFTER", "submitted")
     child = Mock(return_value=1)
@@ -327,6 +352,7 @@ def test_batch_propagates_capture_and_does_not_query_in_parent(tmp_path, monkeyp
 
 
 def test_disabled_batch_propagates_no_capture(tmp_path, monkeypatch, config):
+    # 禁用批次传播无捕获
     from runners import JRYG_run_main_ios as runner
     monkeypatch.setenv("HK_DRIVER_UI_STOP_AFTER", "submitted")
     config["enabled"] = False

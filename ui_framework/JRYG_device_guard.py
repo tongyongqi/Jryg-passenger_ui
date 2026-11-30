@@ -16,6 +16,7 @@ LOG = logging.getLogger("JRYG_HK_ios")
 
 
 class DeviceUnlockError(RuntimeError):
+    """设备解锁失败时抛出的异常。"""
     pass
 
 
@@ -192,6 +193,7 @@ def ensure_mac_awake():
 
 
 def remember_foreground(client, root):
+    """记录并缓存当前前台 App 的 bundleId。"""
     application = next((node for node in root.iter() if node.tag == "XCUIElementTypeApplication"), None)
     if application is not None and application.get("bundleId") in RESUMABLE_APPS:
         client.__dict__["_hk_last_foreground"] = application.get("bundleId")
@@ -217,6 +219,7 @@ def ensure_unlocked(client, *, deadline=None, resume_bundle=None, check_mac=True
         raise DeviceUnlockError("解锁恢复App不在香港UI自动化允许范围内，停止操作")
 
     def request(method, endpoint, maximum, data=None, *, session=False):
+        """向 WDA 发送 HTTP 请求，共享超时预算。"""
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise DeviceUnlockError("锁屏检查或解锁等待超时，请手动解锁iPhone后继续；未重做订单或付款")
@@ -231,6 +234,7 @@ def ensure_unlocked(client, *, deadline=None, resume_bundle=None, check_mac=True
             ) from None
 
     def locked():
+        """查询设备是否处于锁定状态。"""
         value = request("get", "/wda/locked", 3)
         if not isinstance(value, bool):
             raise DeviceUnlockError("WDA未返回有效锁屏状态，停止操作，不假定手机已解锁")
@@ -262,6 +266,7 @@ def ensure_unlocked(client, *, deadline=None, resume_bundle=None, check_mac=True
 
 
 def main():
+    """设备解锁守护进程入口函数。"""
     parser = argparse.ArgumentParser(description="自动唤醒Mac/iPhone，不输入锁屏密码或执行订单")
     parser.add_argument("--wda-url")
     parser.add_argument("--mac-only", action="store_true", help="WDA启动前仅唤醒电脑")

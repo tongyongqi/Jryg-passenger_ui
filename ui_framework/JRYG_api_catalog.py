@@ -24,6 +24,7 @@ ENTRY_AWK = (r'/"category"[[:space:]]*:[[:space:]]*"api"/ && /[iI][oO][sS]/ '
 
 
 def load_config(namespace=None):
+    """加载并校验 API 目录配置文件，返回配置字典。"""
     config = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
     if namespace or os.environ.get("HK_API_NAMESPACE"):
         config["namespace"] = namespace or os.environ["HK_API_NAMESPACE"]
@@ -35,6 +36,7 @@ def load_config(namespace=None):
 
 
 def parse_time(value, timezone="Asia/Hong_Kong"):
+    """解析时间字符串为 datetime 对象，支持多种格式。"""
     try:
         if isinstance(value, (float, int)):
             seconds = value / 1000 if value > 100000000000 else value
@@ -52,6 +54,7 @@ def parse_time(value, timezone="Asia/Hong_Kong"):
 
 
 def safe_path(uri):
+    """拼接并规范化路径，防止目录穿越。"""
     if not isinstance(uri, str):
         return None
     try:
@@ -74,6 +77,7 @@ def safe_path(uri):
 
 
 def decode_lines(text):
+    """将字节流按行解码为字符串列表，自动处理编码。"""
     rows, bad = [], 0
     for number, line in enumerate(text.splitlines(), 1):
         if not line.strip():
@@ -90,6 +94,7 @@ def decode_lines(text):
 
 
 def has_clue(row, clues):
+    """判断文本行是否包含 iOS API 线索关键词。"""
     if not clues:
         return False
     fields = ("mobile", "phone", "phone_num", "driver_mobile", "order_no", "order_id",
@@ -101,6 +106,7 @@ def has_clue(row, clues):
 
 
 def is_ios_client(row):
+    """判断请求来源是否为 iOS 客户端。"""
     headers = row.get("request_header") or row.get("headers") or {}
     if isinstance(headers, str):
         try:
@@ -114,6 +120,7 @@ def is_ios_client(row):
 
 
 def read_steps(path):
+    """读取录制步骤文件，返回步骤列表。"""
     rows, bad = decode_lines(Path(path).read_text(encoding="utf-8"))
     merged = {}
     for row, _ in rows:
@@ -124,6 +131,7 @@ def read_steps(path):
 
 
 def associate_step(timestamp, role, steps, padding):
+    """将单个步骤关联到对应的请求和响应。"""
     exact, nearby = [], []
     for row in steps:
         if row.get("role") != role:
@@ -146,6 +154,7 @@ def associate_step(timestamp, role, steps, padding):
 
 
 def build_catalog(logs, steps, clues, config):
+    """构建完整的 API 目录，整合所有步骤和请求。"""
     timezone = config.get("server_timezone", "Asia/Hong_Kong")
     padding = float(config.get("step_padding_seconds", 5))
     starts = [parse_time(row.get("started_at")) for row in steps]
@@ -168,6 +177,7 @@ def build_catalog(logs, steps, clues, config):
     identities = {role: set() for role in ROLES}
 
     def client_identity(role, row):
+        """从请求中提取客户端身份信息（角色/账户/平台）。"""
         for field in (("driver_id", "login_id") if role == "driver" else ("user_id", "login_id")):
             value = row.get(field)
             if value and str(value) != "0":
@@ -223,6 +233,7 @@ def build_catalog(logs, steps, clues, config):
 
 
 def purpose(record, config):
+    """推断 API 请求的业务用途。"""
     labels = config.get("endpoint_labels") or {}
     key = record["method"] + " " + record["path"]
     if key in labels:
@@ -233,6 +244,7 @@ def purpose(record, config):
 
 
 def write_catalog(directory, records, warnings, config):
+    """将 API 目录写入 JSON 文件。"""
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     payload = {"cluster": config.get("cluster"), "namespace": config.get("namespace"),
@@ -260,6 +272,7 @@ class TraceQueryBackend:
     """复用 trace_query 的集群配置，独立查询入口，避免全链路脚本落盘原始敏感日志。"""
 
     def __init__(self, config):
+        """初始化录制器/插件状态。"""
         self.config = config
         path = Path(config["trace_query_path"]).expanduser()
         spec = importlib.util.spec_from_file_location("hk_api_trace_query", path)
@@ -274,6 +287,7 @@ class TraceQueryBackend:
         self.deadline = time.monotonic() + float(config.get("total_timeout", 90))
 
     def command(self, *args):
+        """解析并返回 CLI 命令行参数。"""
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("接口采集总时限已到")
@@ -285,6 +299,7 @@ class TraceQueryBackend:
         return result.stdout
 
     def collect(self, started_at):
+        """执行 API 目录采集主流程。"""
         namespace = self.config["namespace"]
         pods = json.loads(self.command("get", "pods", "-n", namespace, "-o", "json"))["items"]
         logs, warnings = [], []
@@ -324,6 +339,7 @@ class TraceQueryBackend:
 
 
 def finish_capture(plugin, config):
+    """结束捕获，写入最终目录文件。"""
     warnings = list(plugin.recorder.warnings)
     logs = []
     if plugin.recorder.steps:
@@ -339,6 +355,7 @@ def finish_capture(plugin, config):
 
 
 def merge_catalogs(directory, config):
+    """合并多个 API 目录文件，去重并排序。"""
     directory = Path(directory)
     merged, warnings = {}, []
     paths = sorted(directory.glob("*_api/接口明细.json"))
@@ -361,6 +378,7 @@ def merge_catalogs(directory, config):
 
 
 def main(argv=None):
+    """API 目录工具入口函数。"""
     parser = argparse.ArgumentParser(description="用已保存的 UI 时间线和入口日志重新生成接口清单，不启动 App 或下单")
     parser.add_argument("--steps", required=True, help="ui_steps.jsonl 路径")
     parser.add_argument("--namespace", choices=("test", "dev"))

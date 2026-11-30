@@ -27,6 +27,7 @@ STATUS_LABELS = {"passed": "通过", "failed": "失败", "interrupted": "中断"
 
 
 def robot_credentials():
+    """从 keychain 或环境变量加载钉钉机器人凭证。"""
     webhook = os.environ.get("HK_IOS_DINGTALK_WEBHOOK")
     secret = os.environ.get("HK_IOS_DINGTALK_SECRET")
     if webhook or secret:
@@ -55,6 +56,7 @@ def robot_credentials():
 
 
 def report_payload(summary_file):
+    """构建钉钉消息 payload，脱敏敏感字段。"""
     path = Path(summary_file)
     summary = json.loads(path.read_text(encoding="utf-8"))
     rows = summary["cases"]
@@ -86,6 +88,7 @@ def report_payload(summary_file):
 
 
 def send_report(summary_file):
+    """签名并发送钉钉消息，不重试不重定向。"""
     webhook, secret = robot_credentials()
     payload = report_payload(summary_file)
     timestamp = str(int(time.time() * 1000))
@@ -105,6 +108,7 @@ def send_report(summary_file):
 
 
 def notify_batch(summary_file):
+    """批次结束后发送一次性钉钉通知。"""
     if os.environ.get("HK_IOS_DINGTALK_ENABLED", "1").lower() in ("0", "false", "no"):
         result = {"status": "disabled"}
     else:

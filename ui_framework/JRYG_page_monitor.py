@@ -121,7 +121,10 @@ class IOSPage:
             return "mine_logged"
         if self.has("去授權", "去授权"):
             return "permission_dialog"
-        if self.has("司機正在趕來", "正在為您優先調度", "訂單進行中", "進行中的訂單", "筆訂單進行中"):
+        if self.has("司機正在趕來", "正在為您優先調度", "訂單進行中", "進行中的訂單"):
+            return "order_active"
+        # 首页底部的"您有N筆訂單進行中"卡片属于首页入口，不是订单进行中页
+        if self.has("筆訂單進行中") and not self.has("想去哪", "想去邊", "要去邊"):
             return "order_active"
         if self.has("未能查閱到付款記錄", "付款失敗"):
             return "payment_failed"
