@@ -1,0 +1,118 @@
+---
+description: 微服务全链路日志查询。当用户输入订单号、手机号、driver_id、trace_id 或描述日志查询/排查需求时，自动调用 trace-call-chain 脚本采集全链路日志并分析。也可 @trace-log-query 手动触发。
+alwaysApply: true
+enabled: true
+updatedAt: 2026-11-27T12:00:00.000Z
+---
+
+# 微服务全链路日志查询
+
+本规则让 AI 在本工作区聊天框中直接接收查询条件，自动调用已安装的 trace-call-chain 脚本完成全链路日志采集、蒸馏、分析和结论输出。
+
+## 脚本位置
+
+所有脚本位于：`~/.codebuddy/skills/trace-call-chain/scripts/`
+
+## 触发条件
+
+当用户在聊天框输入以下任一时，自动触发日志查询：
+
+1. **订单号**：纯数字或字母数字组合（如 `213025`、`2663DPAFXDWX4ER`）
+2. **手机号**：11位数字且以1开头（如 `11018251`），自动查最新订单
+3. **driver_id**：纯数字且 ≤8位（如 `1002`）
+4. **trace_id**：16位十六进制字符串（如 `1e865a8ea462c6d0`）
+5. **问题描述**：如"查日志"、"派单失败"、"司机没接单"、"支付异常"、"行程异常"、"订单 xxx 怎么了"等
+
+## 查询方式
+
+### 一键全链路追踪（推荐）
+
+```bash
+bash ~/.codebuddy/skills/trace-call-chain/scripts/trace.sh <线索> [问题类型] [司机标识]
+```
+
+### 参数说明
+
+| 参数 | 必须 | 说明 |
+|------|------|------|
+| 线索 | 必填 | 订单号 / 手机号 / driver_id / trace_id |
+| 问题类型 | 可选 | `dispatch_fail`(派单失败) / `driver_no_accept`(司机没接单) / `payment`(支付异常) / `trip`(行程异常) / `cancel`(取消) / `driver_status`(司机状态) / `location`(位置上报) / `coupon`(优惠券异常) |
+| 司机标识 | 可选 | 手机号或 driver_id |
+
+### 司机维度查询
+
+当输入是司机手机号或 driver_id 且只需查司机状态时：
+
+```bash
+bash ~/.codebuddy/skills/trace-call-chain/scripts/trace.sh <手机号或driver_id> <查询项>
+```
+
+查询项：`status`(在线/审核/黑名单) / `location`(坐标上报/Socket) / `dispatch`(过滤器) / `order`(接单/服务变更) / `login`(登录/token) / `push`(推送送达) / `all`(全量)
+
+### 指定环境
+
+默认自动探测（港版优先）。如需指定：
+
+```bash
+NS=dev bash ~/.codebuddy/skills/trace-call-chain/scripts/trace.sh <线索>
+# 或强制港版
+source ~/.codebuddy/skills/trace-call-chain/scripts/env-detect.sh --cluster hk --ns test
+bash ~/.codebuddy/skills/trace-call-chain/scripts/trace.sh <线索>
+```
+
+## AI 执行流程
+
+收到查询条件后，按以下步骤执行：
+
+1. **识别线索类型**：判断输入是订单号、手机号、driver_id 还是 trace_id
+2. **执行 trace.sh**：调用 `bash ~/.codebuddy/skills/trace-call-chain/scripts/trace.sh <线索> [问题类型] [司机标识]`
+3. **读取分析报告**：执行完成后读取 `_analysis_report.md` 和 `_conclusion.md`
+4. **回答用户**：基于报告内容，用中文回答排查结论，引用具体日志行作为证据
+
+## 输出物
+
+脚本执行后，结果保存在 `~/.codebuddy/skills/trace-call-chain/trace-logs-<线索>/` 目录：
+
+| 文件 | 内容 |
+|------|------|
+| `_conclusion.md` | 根因结论 + 关键问题清单 |
+| `_analysis_report.md` | 结构化分析报告（派单流程各阶段计数） |
+| `_busi_type_error.log` | busi_type 报错完整日志（可直接发给开发） |
+| `_distilled/` | 蒸馏后的决策链 |
+| `_overview.log` | 全局时间线 |
+| `_summary.txt` | 服务摘要 |
+| `_driver_report.md` | 司机维度查询报告 |
+
+## 使用示例
+
+用户在聊天框输入：
+
+```
+213025
+```
+→ 自动执行全链路追踪
+
+```
+213025 driver_no_accept 11018251
+```
+→ 追踪订单 213025 的派单失败，交叉验证司机 11018251
+
+```
+11018251
+```
+→ 识别为手机号，先查最新订单再全链路追踪
+
+```
+11018251 all
+```
+→ 司机维度全量查询（状态/位置/派单/订单/登录/推送）
+
+```
+213025 dispatcher
+```
+→ 只搜 dispatcher 服务（跳过完整 stage2）
+
+```
+查一下订单 213025 为什么派单失败
+```
+→ 自然语言识别，自动提取订单号和问题类型
