@@ -30,9 +30,9 @@ driver_api:
   enabled: true
   base_url: "http://driver-test.sunlightmobility.hk"
 
-# 钉钉报告开关：false 暂停发送，true 恢复发送（定时与手动批次均受此控制）
+# 钉钉报告开关：true 仅在整批全部成功时发送，失败/中断/未完成不发送；false 完全关闭
 dingtalk:
-  enabled: false
+  enabled: true
 
 packages:
   passenger_hk: "com.sunlightmobility.client"

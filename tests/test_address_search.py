@@ -20,6 +20,8 @@ class AddressClient:
         self.result_labels = None
         self.search_labels = ["搜索"]
         self.search_enabled = True
+        self.nested_keyboard = False
+        self.nested_search_key = False
         self.bad_value = False
         self.clear_fails = False
         self.stay_on_search = False
@@ -61,9 +63,15 @@ class AddressClient:
                 ET.SubElement(cell, "XCUIElementTypeStaticText", label=label, name="result",
                               visible="true", enabled="true")
             keyboard = ET.SubElement(root, "XCUIElementTypeKeyboard", visible="true")
+            if self.nested_keyboard:
+                keyboard = ET.SubElement(keyboard, "XCUIElementTypeKeyboard", visible="true")
             for label in self.search_labels:
-                ET.SubElement(keyboard, "XCUIElementTypeButton", label=label, name="keyboard_search",
-                              visible="true", enabled=str(self.search_enabled).lower())
+                button = ET.SubElement(keyboard, "XCUIElementTypeButton", label=label, name="keyboard_search",
+                                       visible="true", enabled=str(self.search_enabled).lower(),
+                                       x="285", y="730", width="100", height="40")
+                if self.nested_search_key:
+                    ET.SubElement(button, "XCUIElementTypeKey", label=label, name="keyboard_search",
+                                  visible="true", enabled="true", x="285", y="730", width="100", height="40")
             ET.SubElement(keyboard, "XCUIElementTypeButton", label="Done", name="done", visible="true", enabled="true")
             prediction = ET.SubElement(keyboard, "XCUIElementTypeCell", visible="true", enabled="true")
             ET.SubElement(prediction, "XCUIElementTypeStaticText", label=self.value, visible="true")
@@ -148,6 +156,7 @@ def flow(monkeypatch):
     instance = iOSBase()
     instance.client = AddressClient()
     instance.poco = Mock(side_effect=AssertionError("禁止Poco降级选址"))
+    instance.monitor = Mock()
     instance._ios_screenshot = Mock()
     return instance
 
@@ -252,6 +261,54 @@ def test_missing_disabled_or_duplicate_keyboard_search_never_selects(flow, label
     with pytest.raises(AssertionError, match="搜索"):
         flow._ios_enter_address_query(False, E.DEFAULT_END_ADDRESS)
     assert not any(event[0] in ("search", "select") for event in flow.client.events)
+
+
+@pytest.mark.parametrize("nested_keyboard,nested_key", [(True, False), (False, True), (True, True)])
+def test_nested_keyboard_and_button_key_alias_submit_once(flow, nested_keyboard, nested_key):
+    flow.client.nested_keyboard = nested_keyboard
+    flow.client.nested_search_key = nested_key
+    flow.client.enter("start")
+    flow._ios_enter_address_query(True, E.DEFAULT_START_ADDRESS)
+    assert [event for event in flow.client.events if event[0] == "search"] == [("search", "start")]
+    assert not any(event[0] == "select" for event in flow.client.events)
+    flow.monitor.capture.assert_not_called()
+
+
+def test_independent_search_buttons_remain_ambiguous_and_capture_tree(flow):
+    flow.client.enter("end")
+    flow.client.search_labels = ["搜索", "Search"]
+    flow.client.nested_keyboard = flow.client.nested_search_key = True
+    with pytest.raises(AssertionError, match="2个独立目标"):
+        flow._ios_enter_address_query(False, E.DEFAULT_END_ADDRESS)
+    assert not any(event[0] == "search" for event in flow.client.events)
+    flow.monitor.capture.assert_called_once_with("address_keyboard_search_ambiguous")
+    assert "XCUIElementTypeKeyboard" in flow.monitor.last_page.source
+
+
+@pytest.mark.parametrize("fault", ["different_bounds", "missing_bounds", "two_children", "same_type"])
+def test_search_parent_child_not_equivalent_remains_ambiguous(flow, fault):
+    root = ET.Element("root")
+    keyboard = ET.SubElement(root, "XCUIElementTypeKeyboard", visible="true")
+    attrs = dict(label="搜索", visible="true", enabled="true", x="285", y="730", width="100", height="40")
+    parent = ET.SubElement(keyboard, "XCUIElementTypeButton", **attrs)
+    child = ET.SubElement(parent, "XCUIElementTypeButton" if fault == "same_type" else "XCUIElementTypeKey", **attrs)
+    if fault == "different_bounds":
+        child.set("x", "20")
+    elif fault == "missing_bounds":
+        del child.attrib["width"]
+    elif fault == "two_children":
+        ET.SubElement(parent, "XCUIElementTypeKey", **attrs)
+    with pytest.raises(AssertionError, match="不唯一"):
+        flow._ios_keyboard_search_node(root)
+
+
+@pytest.mark.parametrize("visible,enabled", [("false", "true"), ("true", "false")])
+def test_search_under_hidden_or_disabled_ancestor_is_not_actionable(flow, visible, enabled):
+    root = ET.Element("root")
+    wrapper = ET.SubElement(root, "XCUIElementTypeOther", visible=visible, enabled=enabled)
+    keyboard = ET.SubElement(wrapper, "XCUIElementTypeKeyboard", visible="true")
+    ET.SubElement(keyboard, "XCUIElementTypeKey", label="search", visible="true", enabled="true")
+    assert flow._ios_keyboard_search_node(root) is None
 
 
 @pytest.mark.parametrize("labels", [["大新大廈", "大家樂"], ["大潭郊野公園餐廳"]])

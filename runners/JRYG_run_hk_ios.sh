@@ -11,7 +11,7 @@
 # 第三方WDA工程只用于设备服务，乘客/司机订单业务由Python用例通过UI操作。
 #
 # 用法：
-#   ./runners/JRYG_run_hk_ios.sh --batch            # 包车两例→打表四例，逐例清理后等待10秒
+#   ./runners/JRYG_run_hk_ios.sh --batch            # 包车两例→打表三例，逐例清理后等待10秒
 #   ./runners/JRYG_run_hk_ios.sh                    # 兼容单pytest会话执行全部测试
 #   ./runners/JRYG_run_hk_ios.sh --collect-only     # 仅收集用例不执行
 #   ./runners/JRYG_run_hk_ios.sh --prepare-only     # 仅验证WDA就绪，不执行订单用例
@@ -224,6 +224,12 @@ if ! wda_ready; then
     if grep -q 'Developer App Certificate is not trusted' "$BASE_DIR/logs/wda-ios.log" 2>/dev/null; then
         echo "[错误] WDA开发者证书尚未在iPhone上获得信任。"
         echo "请在手机打开：设置 → 通用 → VPN与设备管理 → 开发者App → 信任，然后重新运行；无需打开Xcode。"
+    elif [ -n "$XCODE_PID" ] && grep -Eq "error: (No Accounts:|No profiles for |No signing certificate )" "$BASE_DIR/logs/wda-ios.log" 2>/dev/null; then
+        echo "[错误] WDA签名配置不可用：Xcode开发者账号、描述文件或签名证书缺失。"
+        echo "请在Xcode → Settings → Accounts登录对应Apple ID；打开iOS-Tagent/WebDriverAgent.xcodeproj，选择WebDriverAgentRunner → Signing & Capabilities，启用Automatically manage signing并选择正确Team。"
+        echo "选择已连接的iPhone，执行Product → Test以生成描述文件并验证WDA；之后可继续从Python入口运行。"
+        echo "本次失败发生在订单用例启动前，未下单或付款；签名需人工配置，不自动重试。详情：$BASE_DIR/logs/wda-ios.log"
+        exit 78
     else
         echo "[错误] WDA 未就绪，请检查 logs/wda-ios.log、签名和设备信任状态。"
     fi

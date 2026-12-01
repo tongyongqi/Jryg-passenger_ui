@@ -297,7 +297,7 @@ def test_login_failure_blocks_cleanup_before_any_order_action():
     flow._ios_ensure_logged_in = Mock(return_value=False)
     flow._ios_get_all_texts = Mock()
     flow._ios_click_dialog_button = Mock()
-    with pytest.raises(RuntimeError, match="自动登录失败"):
+    with pytest.raises(RuntimeError, match="登录或页面状态未确认"):
         flow._ui_cleanup_ongoing_order("check")
     flow._ios_get_all_texts.assert_not_called()
     flow._ios_click_dialog_button.assert_not_called()
@@ -478,10 +478,9 @@ def test_charter_alipay_one_launch_login_and_order_sequence(charter_flow, has_pe
 
 
 def test_charter_login_failure_blocks_entire_order_flow(charter_flow):
-    # 包车登录失败阻断整个下单流程
     flow, _events = charter_flow
     flow._ios_ensure_logged_in = Mock(return_value=False)
-    with pytest.raises(RuntimeError, match="自动登录失败"):
+    with pytest.raises(RuntimeError, match="登录或页面状态未确认"):
         flow.test_order_flow()
     flow._ios_prepare_passenger_app.assert_called_once()
     flow._ios_ensure_logged_in.assert_called_once()
@@ -909,13 +908,12 @@ def test_retry_reopens_passenger_app_once_before_login_and_order(charter_flow):
     assert flow.retry_safe is False
 
 
-def test_preorder_login_failure_remains_safe_to_retry(charter_flow):
-    # 预订单登录失败仍可安全重试
+def test_preorder_unconfirmed_login_does_not_prove_retry_safe(charter_flow):
     flow, _events = charter_flow
     flow._ios_ensure_logged_in = Mock(return_value=False)
-    with pytest.raises(RuntimeError, match="自动登录失败"):
+    with pytest.raises(RuntimeError, match="登录或页面状态未确认"):
         flow.test_order_flow()
-    assert flow.retry_safe is True
+    assert flow.retry_safe is False
     flow._ios_click_confirm_call.assert_not_called()
     flow._ios_pay.assert_not_called()
 

@@ -529,26 +529,16 @@ class iOSBase(HKIOSPaymentMixin):
                     "mine_logged", "mine_unlogged", "login_phone_input", "login_code_input"), timeout=15)
                 continue
 
-            # ---- 订单进行中（登录后回到进行中订单页） ----
-            if state == "order_active":
+            if state in ("order_active", "order_complete"):
                 self._passenger_verified_phone = phone
-                logger.info(f"【{tag}】已记录登录态，当前有进行中订单")
-                self._ios_screenshot("JRYG_ios_login_success.png")
+                logger.info("【%s】当前为已登录订单页面，保留现场，不重复登录", tag)
                 return True
-            time.sleep(2)
-
-            # ---- 订单完成页（行程结束/评价页） ----
-            if state == "order_complete":
-                logger.info(f"【{tag}】在订单完成页，点击返回按钮回首页...")
-                back_wda = client(
-                    xpath='//XCUIElementTypeImage[contains(@name,"navi_arrow_left")]')
-                if back_wda.exists:
-                    back_wda.click()
-                else:
-                    client.click(34, 82)
-                time.sleep(3)
-                continue
-
+            if state in ("unknown", "address_search"):
+                self.retry_safe = False
+                monitor.last_page = page
+                monitor.capture("passenger_login_state_unconfirmed")
+                logger.warning("【%s】当前页面无法确认登录状态，停止登录，不输入手机号或验证码，禁止整例重试", tag)
+                return False
             time.sleep(2)
 
         logger.warning(f"【{tag}】登录状态机重试耗尽，最后页面={last_state}")
@@ -566,43 +556,16 @@ class iOSBase(HKIOSPaymentMixin):
         page = self._ios_login_page(monitor)
         if page.state == "mine_logged":
             return self._ios_verify_passenger_account(page, phone, tag)
-        if page.state == "order_active":
+        if page.state in ("order_active", "order_complete"):
             self._passenger_verified_phone = phone
-            logger.info("【%s】乘客已有进行中订单，记录登录态并保留页面，不重新登录或下单", tag)
+            logger.info("【%s】乘客处于已登录订单页面，保留页面，不重新登录或下单", tag)
             return True
         if page.state in ("address_search", "unknown"):
-            # App 可能停在搜索页或其他无法识别的中间态（如上次测试遗留），
-            # 尝试点击左上角返回箭头回到首页后再判断登录态
-            logger.info("【%s】页面状态 %s，尝试返回首页后重新判断登录态", tag, page.state)
-            for back_attempt in range(3):
-                # 优先点击左上角返回箭头（路线页/搜索页通用）
-                try:
-                    back_btn = self.client(name="slm_icon_navi_arrow_left")
-                    if back_btn.exists:
-                        back_btn.click()
-                        time.sleep(1.5)
-                        page = self._ios_login_page(monitor)
-                        if page.state not in ("address_search", "unknown"):
-                            break
-                        continue
-                except Exception:
-                    pass
-                # 无返回箭头时重启 App 回首页
-                try:
-                    self.client.session(E.PASSENGER_BUNDLE_ID)
-                    time.sleep(3)
-                except Exception:
-                    pass
-                page = self._ios_login_page(monitor)
-                if page.state not in ("address_search", "unknown"):
-                    break
-            if page.state == "mine_logged":
-                return self._ios_verify_passenger_account(page, phone, tag)
-            if page.state == "home_unlogged":
-                logger.info("【%s】已返回首页，继续核验登录态", tag)
-            elif page.state in ("address_search", "unknown"):
-                logger.error("【%s】无法确认乘客登录态，停止下单", tag)
-                return False
+            self.retry_safe = False
+            monitor.last_page = page
+            monitor.capture("passenger_login_state_unconfirmed")
+            logger.error("【%s】无法识别当前页面，不判定为未登录；保留现场，不返回、重启或输入登录凭据，禁止整例重试", tag)
+            return False
         logger.info("【%s】核验乘客登录态，需要时调用现有UI登录方法", tag)
         return self._ios_ui_login(tag=tag)
 
@@ -707,6 +670,45 @@ class iOSBase(HKIOSPaymentMixin):
             raise AssertionError("起点仅允许香港日本人学校，禁止使用其他地址或站点出口")
         return E.DEFAULT_START_ADDRESS
 
+    @staticmethod
+    def _ios_keyboard_search_node(root):
+        """嵌套键盘节点只遍历一次；同区域父子Button/Key视为同一动作，独立按钮仍拒绝。"""
+        parents = {child: parent for parent in root.iter() for child in parent}
+        candidates = []
+        for node in root.iter():
+            if (node.tag not in ("XCUIElementTypeButton", "XCUIElementTypeKey")
+                    or node.get("visible") != "true" or node.get("enabled") == "false"
+                    or (node.get("label") or node.get("name") or "").strip().casefold()
+                    not in ("搜索", "搜尋", "search")):
+                continue
+            ancestor = parents.get(node)
+            in_keyboard = False
+            while ancestor is not None:
+                if ancestor.get("visible") == "false" or ancestor.get("enabled") == "false":
+                    break
+                in_keyboard |= ancestor.tag == "XCUIElementTypeKeyboard"
+                ancestor = parents.get(ancestor)
+            if ancestor is None and in_keyboard:
+                candidates.append(node)
+        aliases = set()
+        for node in candidates:
+            descendants = [child for child in node.iter() if child is not node and child in candidates]
+            if len(descendants) != 1 or descendants[0].tag == node.tag:
+                continue
+            child = descendants[0]
+            try:
+                bounds = tuple(float(node.get(key)) for key in ("x", "y", "width", "height"))
+                child_bounds = tuple(float(child.get(key)) for key in ("x", "y", "width", "height"))
+            except (TypeError, ValueError):
+                continue
+            if (bounds[2] > 0 and bounds[3] > 0
+                    and all(abs(first - second) <= 1 for first, second in zip(bounds, child_bounds))):
+                aliases.add(child)
+        buttons = [node for node in candidates if node not in aliases]
+        if len(buttons) > 1:
+            raise AssertionError(f"键盘搜索按钮不唯一（{len(buttons)}个独立目标），未提交搜索")
+        return buttons[0] if buttons else None
+
     def _ios_enter_address_query(self, is_start, address):
         """清空并回读后输入地址，单次点击键盘搜索；历史记录不免输入。"""
         if is_start:
@@ -732,18 +734,19 @@ class iOSBase(HKIOSPaymentMixin):
             raise AssertionError("地址输入未正确回读，未提交键盘搜索")
         for _ in range(10):
             root, _field = self._ios_address_search_page(is_start, address)
-            buttons = []
-            for keyboard in root.iter("XCUIElementTypeKeyboard"):
-                if keyboard.get("visible") != "true":
-                    continue
-                buttons.extend(node for node in keyboard.iter()
-                               if node.tag in ("XCUIElementTypeButton", "XCUIElementTypeKey")
-                               and node.get("visible") == "true" and node.get("enabled") != "false"
-                               and (node.get("label") or node.get("name") or "").casefold() in ("搜索", "搜尋", "search"))
-            if len(buttons) > 1:
-                raise AssertionError("键盘搜索按钮不唯一，未提交搜索")
-            if buttons:
-                self._ios_click_address_node(root, buttons[0])
+            try:
+                button = self._ios_keyboard_search_node(root)
+            except AssertionError:
+                try:
+                    from ui_framework.JRYG_page_monitor import IOSPage
+                    monitor = self._ios_ensure_monitor()
+                    monitor.last_page = IOSPage(ET.tostring(root, encoding="unicode"))
+                    monitor.capture("address_keyboard_search_ambiguous")
+                except Exception:
+                    logger.warning("键盘搜索歧义现场保存失败，保留原失败，不提交搜索")
+                raise
+            if button is not None:
+                self._ios_click_address_node(root, button)
                 logger.info("  >> 已清空并输入%s：%s；已单次点击键盘搜索", "起点" if is_start else "终点", address)
                 return
             time.sleep(0.5)

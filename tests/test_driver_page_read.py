@@ -9,6 +9,7 @@ from ui_framework.JRYG_driver_ui import (
     ACTION_LABELS,
     BUNDLE_ID,
     DriverAppNotForegroundError,
+    DriverDispatchTimeout,
     DriverPageReadError,
     DriverUIFlow,
     parser,
@@ -211,6 +212,56 @@ def test_departure_history_text_is_not_actionable(flow, label, visible, thumb):
     # 出发历史文本不可操作
     assert flow.detect_phase(driver_slider(label, visible=visible, thumb=thumb)) == "unknown"
     flow.client.swipe.assert_not_called()
+
+
+def test_dispatch_wait_online_reports_no_new_order_without_business_actions(flow):
+    root = ET.fromstring(
+        f'<XCUIElementTypeApplication bundleId="{BUNDLE_ID}">'
+        '<XCUIElementTypeStaticText label="接單中" visible="true" />'
+        '</XCUIElementTypeApplication>')
+    flow.root = Mock(return_value=root)
+    with patch("ui_framework.JRYG_driver_ui.time.monotonic", side_effect=[10, 10, 12]), \
+            patch("ui_framework.JRYG_driver_ui.time.sleep"):
+        with pytest.raises(DriverDispatchTimeout, match="未出现新订单"):
+            flow.wait_for({"offer", "departure", "pickup"}, timeout=1)
+    assert flow.last_phase == "online"
+    flow.client.click.assert_not_called()
+    flow.client.swipe.assert_not_called()
+
+
+@pytest.mark.parametrize("phase,targets", [("unknown", {"offer", "departure", "pickup"}),
+                                          ("online", {"complete"})])
+def test_other_wait_timeout_not_misclassified_as_no_dispatch(flow, phase, targets):
+    flow.root = Mock(return_value=ET.fromstring(DRIVER_XML))
+    flow.detect_phase = Mock(return_value=phase)
+    with patch("ui_framework.JRYG_driver_ui.time.monotonic", side_effect=[10, 10, 12]), \
+            patch("ui_framework.JRYG_driver_ui.time.sleep"):
+        with pytest.raises(TimeoutError) as exc:
+            flow.wait_for(targets, timeout=1)
+    assert not isinstance(exc.value, DriverDispatchTimeout)
+    flow.client.click.assert_not_called()
+    flow.client.swipe.assert_not_called()
+
+
+def test_dispatch_failure_is_classified_and_cannot_retry_prepaid_order(flow):
+    from runners.JRYG_run_main_ios import CompletedOrderGate
+    flow.last_phase = "online"
+    flow.awaiting_new_order = True
+    instance = SimpleNamespace(driver_ui=flow, retry_safe=True, completed_order_no=None,
+                               resuming_order=False, _app_crashes=[])
+    gate = CompletedOrderGate()
+    report = SimpleNamespace(when="call", failed=True, skipped=False)
+    call = SimpleNamespace(excinfo=SimpleNamespace(typename="DriverDispatchTimeout",
+                                                  value=DriverDispatchTimeout("private external detail")))
+    hook = gate.pytest_runtest_makereport(SimpleNamespace(instance=instance), call)
+    next(hook)
+    with pytest.raises(StopIteration):
+        hook.send(SimpleNamespace(get_result=lambda: report))
+    assert gate.retry_safe is False
+    assert gate.failures[0]["reason_code"] == "dispatch_wait"
+    assert gate.failures[0]["error_type"] == "TimeoutError"
+    assert "private external detail" not in str(gate.failures)
+    assert gate.completed_orders == []
 
 
 def test_resume_departure_keeps_departure_arrival_pickup_destination_order(flow):

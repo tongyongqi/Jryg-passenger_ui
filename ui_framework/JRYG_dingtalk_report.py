@@ -87,10 +87,35 @@ def report_payload(summary_file):
             "at": {"isAtAll": False}}
 
 
+def batch_succeeded(summary_file):
+    """仅最终整批通过且每例有不同完成订单凭据时允许群通知。"""
+    try:
+        summary = json.loads(Path(summary_file).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if (not isinstance(summary, dict) or type(summary.get("exit_code")) is not int
+            or summary["exit_code"] != 0 or not isinstance(summary.get("cases"), list)
+            or not summary["cases"]):
+        return False
+    seen = set()
+    for row in summary["cases"]:
+        if (not isinstance(row, dict) or row.get("status") != "passed"
+                or type(row.get("exit_code")) is not int or row["exit_code"] != 0
+                or row.get("failures")):
+            return False
+        order_no = row.get("order_no")
+        if not isinstance(order_no, str) or not order_no.strip() or order_no.strip() in seen:
+            return False
+        seen.add(order_no.strip())
+    return True
+
+
 def send_report(summary_file):
-    """签名并发送钉钉消息，不重试不重定向。"""
-    webhook, secret = robot_credentials()
+    """仅成功批次签名并发送一次；失败不读取凭据、不请求网络。"""
+    if not batch_succeeded(summary_file):
+        return {"status": "skipped", "reason": "batch_not_successful"}
     payload = report_payload(summary_file)
+    webhook, secret = robot_credentials()
     timestamp = str(int(time.time() * 1000))
     signature = base64.b64encode(hmac.new(
         secret.encode("utf-8"), (timestamp + "\n" + secret).encode("utf-8"), hashlib.sha256,
@@ -108,12 +133,13 @@ def send_report(summary_file):
 
 
 def notify_batch(summary_file):
-    """批次结束后发送一次性钉钉通知。"""
-    if os.environ.get("HK_IOS_DINGTALK_ENABLED", "1").lower() in ("0", "false", "no"):
+    """整批成功才发送一次；失败、中断和未完成仅本地记录跳过。"""
+    if os.environ.get("HK_IOS_DINGTALK_ENABLED", "1").strip().lower() in ("0", "false", "no", "off"):
         result = {"status": "disabled"}
     else:
         try:
-            result = send_report(summary_file)
+            result = (send_report(summary_file) if batch_succeeded(summary_file)
+                      else {"status": "skipped", "reason": "batch_not_successful"})
         except KeyboardInterrupt:
             result = {"status": "unconfirmed", "error_type": "KeyboardInterrupt"}
         except Exception as exc:
@@ -122,6 +148,8 @@ def notify_batch(summary_file):
         print("[钉钉报告] 已发送本次批次摘要。", flush=True)
     elif result["status"] == "disabled":
         print("[钉钉报告] 已关闭本次通知。", flush=True)
+    elif result["status"] == "skipped":
+        print("[钉钉报告] 本批次未全部成功，不发送群消息。", flush=True)
     else:
         print("[钉钉报告] 发送未确认成功；不自动重发，不影响测试退出码。", flush=True)
     try:

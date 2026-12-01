@@ -1,8 +1,8 @@
-"""每次任务运行前检查并重置 App 状态，确保从干净首页开始执行。
+"""每次任务运行前检查 App 状态，保留业务页面供用例安全核验。
 
 通过 WDA 检查当前前台 App：
-- 非阳光出行 App（非乘客端/司机端）：关闭并回到桌面
-- 阳光出行 App（乘客端/司机端）：回到首页
+- 非阳光出行 App（非乘客端/司机端）：回到桌面
+- 阳光出行 App（乘客端/司机端）：保留当前页面，不自动返回
 - 桌面（springboard）：无需操作
 
 调试时可通过环境变量 HK_IOS_SKIP_APP_RESET=1 跳过此检查。
@@ -129,8 +129,7 @@ def reset_app_state(wda_url):
         if is_at_home(wda_client, bundle_id):
             log(f"阳光出行{app_name}已在首页，无需重置")
             return 0
-        log(f"阳光出行{app_name}不在首页，尝试回到首页")
-        go_home_in_app(wda_client, bundle_id)
+        log(f"阳光出行{app_name}不在首页或页面未确认，保留当前现场；不自动返回、取消、登录或付款，由用例安全核验")
         return 0
     else:
         log(f"非阳光出行 App（{bundle_id}），关闭并回到桌面")

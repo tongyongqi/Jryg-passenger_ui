@@ -121,7 +121,16 @@ class IOSPage:
             return "mine_logged"
         if self.has("去授權", "去授权"):
             return "permission_dialog"
+        waiting = self.has("正在為您呼叫車輛", "正在为您呼叫车辆", "正在為您叫車", "正在为您叫车",
+                           "附近車輛較少", "附近车辆较少")
+        waiting_controls = self.has("取消訂單", "取消订单", "預計很快會有司機為您接單", "预计很快会有司机为您接单")
+        if waiting and waiting_controls:
+            return "order_active"
         if self.has("司機正在趕來", "正在為您優先調度", "訂單進行中", "進行中的訂單"):
+            return "order_active"
+        if self.has("聯繫司機", "聯絡司機", "联系司机") and self.has(
+                "司機已到達", "司機已到达", "司机已到达", "司機已到", "司机已到",
+                "司機已到達上車點", "司机已到达上车点", "行程中", "行程進行中", "行程进行中"):
             return "order_active"
         # 首页底部的"您有N筆訂單進行中"卡片属于首页入口，不是订单进行中页
         if self.has("筆訂單進行中") and not self.has("想去哪", "想去邊", "要去邊"):
@@ -130,11 +139,12 @@ class IOSPage:
             return "payment_failed"
         if self.has("訂單已取消", "订单已取消", "已取消", "重新下單", "重新下单"):
             return "order_cancelled"
-        if self.has("行程結束", "行程结束") or (
+        if self.has("確認呼叫", "确认呼叫", "立即呼叫", "請選擇本單支付方式", "请选择本单支付方式") or (
+                self.has("確認選擇", "确认选择") and self.has("支付", "現金", "现金")):
+            return "route_selected"
+        if any(text in self.texts for text in ("行程結束", "行程结束")) or (
                 "已完成" in self.texts and self.has("訂單編號", "订单编号", "服務完成時間")):
             return "order_complete"
-        if self.has("確認呼叫", "确认呼叫", "立即呼叫"):
-            return "route_selected"
         if self.has_type("TextField") and self.has("取消", "搜尋", "搜索"):
             return "address_search"
         if self.has("想去哪", "想去邊", "要去邊", "輸入目的地", "输入目的地"):

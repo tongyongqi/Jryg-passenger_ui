@@ -58,6 +58,10 @@ class DriverPageReadError(RuntimeError):
     """页面传输失败，不作为业务等待超时触发重滑或再次提交。"""
 
 
+class DriverDispatchTimeout(TimeoutError):
+    """真机保持听单，但等待期内没有可处理的新订单页面。"""
+
+
 def visible_nodes(root):
     """司机操作仅允许明确visible=true的节点，避免点到隐藏订单控件。"""
     return [node for node in root.iter() if node.get("visible") == "true"]
@@ -426,9 +430,11 @@ class DriverUIFlow:
     def wait_for(self, phases, timeout=None):
         """有界等待目标阶段；网络/定位错误立即失败，inspect只读时允许报告异常。"""
         deadline = min(self.deadline, time.monotonic() + (timeout or self.args.step_timeout))
+        last_observed = None
         while time.monotonic() < deadline:
             root = self.root(read_deadline=deadline)
             phase = self.detect_phase(root)
+            last_observed = phase
             if not self.args.inspect:
                 self._check_device_availability(phase)
             if phase in phases:
@@ -436,6 +442,13 @@ class DriverUIFlow:
             if phase == "cancelled":
                 raise RuntimeError("订单已取消，停止流转")
             time.sleep(self.args.interval)
+        if last_observed == "online" and phases == {"offer", "departure", "pickup"}:
+            self.last_phase = last_observed
+            raise DriverDispatchTimeout(
+                "司机App保持接单中，等待期内未出现新订单；未接单。"
+                "需核实真实派单、司机收单配置或App推送，不能仅凭此页面判断服务端根因；"
+                "保留当前订单，不重新下单或付款，不调用业务API兜底"
+            )
         raise TimeoutError(f"页面未进入预期状态：{' / '.join(PHASE_NAMES[p] for p in phases)}")
 
     def field(self, root, placeholder):

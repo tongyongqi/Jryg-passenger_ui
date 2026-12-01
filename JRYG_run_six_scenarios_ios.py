@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""香港iOS包车与打表六场景入口；默认执行真实订单和支付。
+"""香港iOS包车与打表批量入口；保留原文件名，当前执行五个场景。
 
 传入--collect-only只收集用例，不准备设备或执行订单。
 """
@@ -25,8 +25,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 2
 
     args = list(sys.argv[1:] if argv is None else argv)
-    print("香港乘客端iOS：包车两例 + 打表四例", flush=True)
-    print("默认执行下单、司机操作及支付；安全准备失败重试一次，最终失败记录后继续，不重复付款。", flush=True)
+    print("香港乘客端iOS：包车两例 + 打表三例（共五例）", flush=True)
+    print("默认执行下单、司机操作及支付；仅确认安全的失败可重试，签名配置失败停止批次，不重复付款。", flush=True)
     print("请连接USB并信任开发者证书；会检测锁屏并尝试解锁，密码锁无法自动通过时请手动解锁。", flush=True)
     print(f"报告目录：{project / 'report/batches'}", flush=True)
     environment = os.environ.copy()

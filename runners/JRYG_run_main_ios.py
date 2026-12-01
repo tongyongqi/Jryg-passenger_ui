@@ -6,12 +6,11 @@
   1. 初始化运行所需目录（报告、日志、截图、配置）
   2. 收集所有 iOS 专用测试文件（cases/ 目录下 JRYG_test_ios_*.py）
   3. 通过 pytest 执行测试，生成 HTML 报告
-  4. --batch依次执行六例；下单前安全失败清理后等5秒重试一次，最终失败记录后继续
+  4. --batch依次执行五例；仅确认安全的失败可重试，签名配置失败停止批次
   5. 单例报告及批次结果保存到report/batches/时间戳，不覆盖每日历史；批次禁止重叠
 
 测试用例组合（车型 × 支付方式）：
-  - 打錶的士：現金(cash) / 電子支付后付（银行卡、Alipay HK独立文件）/ 直接Alipay HK
-  - 旧电子支付银行卡文件保留显式入口，默认运行器不重复提交同一场景
+  - 打錶的士：現金(cash) / 電子支付后付（银行卡、Alipay HK独立文件）
   - 包車價的士：Alipay HK(alipay) / 信用卡(bankcard)
 ==============================================================================
 """
@@ -51,10 +50,14 @@ FAILURE_REASONS = {
     "skipped": "用例被跳过，不能计为订单完成",
     "collection": "用例收集失败或未选中恰好一个订单用例",
     "result_missing": "未生成单例结果，可能在设备准备或启动阶段失败",
+    "wda_signing": "WDA签名配置缺失，请在Xcode配置开发者账号、Team及描述文件；尚未启动订单用例",
     "result_invalid": "单例结果文件损坏或结构不合法",
     "missing_order": "没有唯一的已完成且已支付订单凭据",
     "duplicate_order": "订单号已被此前用例使用，不能冒充本次新结果",
     "child_failed": "用例或设备准备失败，详情见本例报告及终端日志",
+    "dispatch_wait": "司机App保持接单中，等待期内未出现新订单；未接单，需核实真实派单或推送，不重新下单或付款",
+    "passenger_state": "乘客真机登录或页面状态未确认；不是已证明的登录失败，保留现场，不整例重试",
+    "existing_order": "乘客App存在遗留订单，不能作为本场景新订单；保留现场，不自动取消、接续或付款",
     "runner_error": "单例启动或结果核验异常",
     "interrupted": "用户或系统中断，停止后续用例",
     "app_crash": "App崩溃或异常退出，已记录现场并尝试重试",
@@ -201,10 +204,16 @@ class CompletedOrderGate:
                 self.failures[-1]["crash_detail"] = crash_summary
             else:
                 error_type = call.excinfo.typename if call.excinfo is not None else "Exception"
-                # 检测服务端异常关键词
                 error_msg = str(call.excinfo.value) if call.excinfo else ""
-                if any(kw in error_msg for kw in ("服務暫時出現問題", "服务暂时出现问题",
-                                                   "系統錯誤", "系统错误", "服务异常")):
+                if error_type == "DriverDispatchTimeout":
+                    error_type, reason_code = "TimeoutError", "dispatch_wait"
+                    self.retry_safe = False
+                elif error_type in ("PassengerPageStateError", "PassengerExistingOrderError"):
+                    reason_code = "passenger_state" if error_type == "PassengerPageStateError" else "existing_order"
+                    error_type = "RuntimeError"
+                    self.retry_safe = False
+                elif any(kw in error_msg for kw in ("服務暫時出現問題", "服务暂时出现问题",
+                                                     "系統錯誤", "系统错误", "服务异常")):
                     reason_code = "service_error"
                 else:
                     reason_code = "skipped" if report.skipped else None
@@ -223,18 +232,7 @@ class CompletedOrderGate:
             return
         instance = item.instance
         driver = getattr(instance, "driver_ui", None)
-        driver_api = getattr(instance, "driver_api", None)
         order_no = getattr(instance, "completed_order_no", None)
-        # 接口模式：driver_ui 不存在，用 driver_api 核验订单完成
-        if driver is None and driver_api is not None:
-            if not order_no or order_no != getattr(driver_api, "order_no", None):
-                self.failures.append(failure_detail("call", "AssertionError", reason_code="completion_gate",
-                                                   driver_phase=None))
-                outcome.force_exception(AssertionError("当前订单未通过完成且已支付核验，本用例失败并记录原因"))
-                return
-            self.completed_orders.append({"nodeid": item.nodeid, "order_no": order_no})
-            return
-        # UI 模式：核验 driver_ui 状态
         if (not order_no or driver is None or driver.last_phase != "complete"
                 or order_no != driver.order_no or driver.awaiting_new_order
                 or order_no in driver.completed_before_run):
@@ -315,6 +313,10 @@ def run_batch(case_files, extra_args, *, run_case=None, report_dir=None, platfor
                             interrupted_code = case_exit if case_exit >= 128 else 128 - case_exit
                             raise KeyboardInterrupt
                         check_batch_result(attempt, result_file, completed_orders)
+                        if platform == "ios" and case_exit == 78 and attempt.get("reason_code") == "result_missing":
+                            detail = failure_detail("setup", reason_code="wda_signing")
+                            attempt.update(reason_code="wda_signing", reason=detail["reason"],
+                                           failures=[detail], retry_safe=False)
                     except Exception as exc:
                         detail = failure_detail("runner", type(exc).__name__, reason_code="runner_error")
                         attempt.update(status="failed", exit_code=attempt.get("exit_code") or 1,
@@ -359,6 +361,13 @@ def run_batch(case_files, extra_args, *, run_case=None, report_dir=None, platfor
                 else:
                     if exit_code == 0:
                         exit_code = row["exit_code"]
+                    if row.get("reason_code") == "wda_signing":
+                        row["retry_note"] = "已确认订单用例尚未启动；签名配置需人工修复，不自动重试"
+                        for pending in rows[index:]:
+                            pending.update(reason_code="wda_signing", reason="共用WDA签名配置不可用，未启动此用例")
+                        print(f"[失败] {row['reason']}；退出码{row['exit_code']}。{row['retry_note']}。", flush=True)
+                        print("[停止] 后续场景共用同一WDA签名，停止批次并保留为未运行，不重复构建或付款。", flush=True)
+                        break
                     if row["retry_count"]:
                         row["retry_note"] = f"重试{row['retry_count']}次仍失败，不再重试，跳过当前用例"
                     else:
@@ -401,14 +410,20 @@ def run_batch(case_files, extra_args, *, run_case=None, report_dir=None, platfor
                 except (Exception, KeyboardInterrupt) as exc:
                     print(f"[接口报告] 汇总失败（{type(exc).__name__}），不影响 UI 测试退出码。", flush=True)
             if platform == "ios":
+                previous_notification = os.environ.get("HK_IOS_DINGTALK_ENABLED")
                 try:
                     os.environ["HK_IOS_DINGTALK_ENABLED"] = (
-                        "1" if SETTINGS.get("dingtalk", {}).get("enabled", True) else "0"
+                        previous_notification or "1" if SETTINGS.get("dingtalk", {}).get("enabled", True) else "0"
                     )
                     from ui_framework.JRYG_dingtalk_report import notify_batch
                     notify_batch(summary_file)
                 except (Exception, KeyboardInterrupt) as exc:
                     print(f"[钉钉报告] 通知异常（{type(exc).__name__}），不影响测试退出码，不自动重发。", flush=True)
+                finally:
+                    if previous_notification is None:
+                        os.environ.pop("HK_IOS_DINGTALK_ENABLED", None)
+                    else:
+                        os.environ["HK_IOS_DINGTALK_ENABLED"] = previous_notification
         return exit_code
 
 
@@ -434,7 +449,7 @@ def run_tests(argv=None):
     3. 组装 pytest 参数（-v -s --html 报告）
     4. 执行 pytest 并返回退出码
 
-    :param argv: --batch顺序执行六例、逐例清理和等待10秒；--case保留独立场景入口。
+    :param argv: --batch顺序执行五例、逐例清理和等待10秒；--case保留独立场景入口。
     无--batch时兼容原pytest会话；--batch的收集/帮助不启动设备，不等待。
     每个批量场景通过Shell准备WDA，仅--case运行pytest，不递归进入批量。
     :return: pytest 退出码（0=成功，非 0=有失败或错误）。
@@ -490,7 +505,7 @@ def run_tests(argv=None):
             print("[错误 -ios] --case必须指定本项目cases内存在的iOS场景文件！")
             return 2
 
-    # 共享基线不变；iOS批量按包车两例→打表四例顺序运行。
+    # 共享基线不变；iOS批量按包车两例→打表三例顺序运行。
     batch_files = batch_order(ios_test_files)
     selected_files = [str(case_path)] if options.case else batch_files if options.batch else ios_test_files
     missing = [path for path in selected_files if not Path(path).is_file()]
@@ -509,7 +524,7 @@ def run_tests(argv=None):
             except Exception as exc:
                 print(f"[接口采集] 配置加载失败（{type(exc).__name__}），本轮禁用采集，不影响 UI 测试。", flush=True)
     if options.batch:
-        print("[顺序] 包车Alipay HK → 包车银行卡 → 打表电子支付Alipay HK → 打表直接Alipay HK → 打表电子支付银行卡 → 打表现金", flush=True)
+        print("[顺序] 包车Alipay HK → 包车银行卡 → 打表电子支付Alipay HK → 打表电子支付银行卡 → 打表现金", flush=True)
         if not read_only:
             return run_batch(existing_files, extra_args, report_dir=options.api_output, api_config=api_config)
 

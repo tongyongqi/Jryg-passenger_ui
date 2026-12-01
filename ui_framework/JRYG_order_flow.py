@@ -44,22 +44,13 @@ from ui_framework import JRYG_ios_ui_elements as E
 from ui_framework.JRYG_driver_runtime import resolve_runtime
 from ui_framework.JRYG_driver_ui import DriverUIFlow, PHASE_NAMES, parser as driver_parser
 
-# 司机端接口操作模块（条件启用，与 UI 模式互斥，不影响现有 UI 流程）
-def _driver_api_enabled():
-    """检查是否启用司机接口模式。
 
-    优先级：
-    1. 环境变量 HK_DRIVER_API_ENABLED=1/true
-    2. config/JRYG_settings.yaml → driver_api.enabled
-    默认 False，保持现有 UI 流程不受影响。
-    """
-    env_val = os.environ.get("HK_DRIVER_API_ENABLED", "").strip().lower()
-    if env_val in ("1", "true", "yes", "on"):
-        return True
-    if env_val in ("0", "false", "no", "off"):
-        return False
-    api_config = SETTINGS.get("driver_api") or {}
-    return bool(api_config.get("enabled"))
+class PassengerPageStateError(RuntimeError):
+    """乘客真机登录或页面状态未确认，无法证明无遗留订单，不允许整例重试。"""
+
+
+class PassengerExistingOrderError(RuntimeError):
+    """批次发现已有订单，保留现场，不擅自取消、接续或付款。"""
 
 
 # ==================== 车型/支付方式映射 ====================
@@ -160,29 +151,17 @@ class TestOrderBase(iOSBase):
     def _run_order_flow(self, tag, stop_after, car_label="", pay_label=""):
         """实际订单流程实现，由 test_order_flow 包裹异常处理后调用。"""
 
-        # ============================================================
-        # 阶段 0：司机端出车（接口模式或 UI 模式）
-        # ============================================================
-        use_driver_api = _driver_api_enabled()
-        if use_driver_api:
-            logger.info("=" * 60)
-            logger.info("【阶段 0】司机端：接口登录→检查续跑，待乘客下单后再出车")
-            logger.info("=" * 60)
-            self._driver_api_go_online(tag)
-        else:
-            logger.info("=" * 60)
-            logger.info("【阶段 0】司机端：打开 App→UI 出车，不检查接口会话")
-            logger.info("=" * 60)
-            self._driver_ui_go_online(tag)
+        logger.info("=" * 60)
+        logger.info("【阶段 0】司机端：打开 App→UI 出车，复用真机登录，不调用业务API")
+        logger.info("=" * 60)
+        self._driver_ui_go_online(tag)
 
         if self.resuming_order:
             logger.info("【%s】接续当前订单，不重设起终点、不确认呼叫、不重新预付", tag)
             if stop_after == "accepted":
-                if not use_driver_api:
-                    self.driver_ui.snapshot("existing_order_accepted")
+                self.driver_ui.snapshot("existing_order_accepted")
                 logger.info("【%s】已有订单已接单；仅接单模式保留当前阶段，不推进行程或付款", tag)
                 return
-            # 续跑旧订单时乘客端可能未登录，需先登录并导航到订单详情页
             self._ios_ensure_passenger_logged_in(tag)
         else:
             self.retry_safe = True
@@ -225,29 +204,13 @@ class TestOrderBase(iOSBase):
             logger.info(f"【{tag}】UI 下单成功")
             self._ios_screenshot(f"JRYG_{self.CAR_TYPE}_{self.PAYMENT}_03_order_success.png")
 
-        # ============================================================
-        # 阶段 3：司机端接单与订单流转（接口模式或 UI 模式）
-        # ============================================================
-        if use_driver_api:
-            logger.info("=" * 60)
-            if stop_after == "accepted":
-                logger.info("【阶段 3】司机接口：接单（停在接单，不推进流转）")
-            else:
-                logger.info("【阶段 3】司机接口：接单→到达上车点→接载→到达目的地→确认账单")
-            logger.info("=" * 60)
-            self._driver_api_grab_and_flow(tag, stop_after=stop_after)
-        else:
-            logger.info("=" * 60)
-            logger.info("【阶段 3】司机 UI：接单→到达上车点→接载→到达目的地→确认账单")
-            logger.info("=" * 60)
-            self._driver_ui_grab_and_flow(tag)
-        if stop_after == "accepted" and not use_driver_api:
-            # 本次只验证下单与接单，保留司机订单页面，不推进行程或支付。
+        logger.info("=" * 60)
+        logger.info("【阶段 3】司机 UI：接单→到达上车点→接载→到达目的地→确认账单")
+        logger.info("=" * 60)
+        self._driver_ui_grab_and_flow(tag)
+        if stop_after == "accepted":
             self.driver_ui.snapshot("accepted_order")
             logger.info(f"【{tag} 接单调试完成】司机已接单；未滑动后续状态、未提交账单、未支付")
-            return
-        if stop_after == "accepted" and use_driver_api:
-            logger.info(f"【{tag} 接口接单完成】司机已接单；未推进后续状态、未提交账单、未支付")
             return
         logger.info(f"【{tag}】司机账单已提交，切回乘客 App 处理支付")
         self.client.app_activate(E.PASSENGER_BUNDLE_ID)
@@ -262,37 +225,24 @@ class TestOrderBase(iOSBase):
         # 等待 App 收到订单完成推送
         time.sleep(5)
 
-        if use_driver_api:
-            # 接口模式：司机端状态由接口维护，现金已完成支付，在线支付需乘客付款
-            if self.CAR_TYPE == "meter" and self.PAYMENT != "cash":
-                self._ios_wait_current_payment(tag)
-                self._ios_complete_payment(tag)
-            else:
-                logger.info("【%s】包车预付或现金订单不重复发起渠道付款", tag)
-                self._ios_back_to_home(tag)
-            self.completed_order_no = self.driver_api.order_no
-            logger.info(f"【{tag} 接口流程完成】订单 {self.driver_api.order_no} 已完成且已支付")
+        if self.driver_ui.last_phase == "complete":
+            logger.info("【%s】司机当前订单已支付，只返回首页并核验同订单，不重复付款", tag)
+            self._ios_back_to_home(tag)
+        elif self.CAR_TYPE == "meter" and self.PAYMENT != "cash":
+            self._ios_wait_current_payment(tag)
+            self._ios_complete_payment(tag)
         else:
-            if self.driver_ui.last_phase == "complete":
-                logger.info("【%s】司机当前订单已支付，只返回首页并核验同订单，不重复付款", tag)
-                self._ios_back_to_home(tag)
-            elif self.CAR_TYPE == "meter" and self.PAYMENT != "cash":
-                # 打表在线支付必须等到真实费用页，不能因推送稍慢跳过付款。
-                self._ios_wait_current_payment(tag)
-                self._ios_complete_payment(tag)
-            else:
-                logger.info("【%s】包车预付或现金订单不重复发起渠道付款，继续同订单到账核验", tag)
-                self._ios_back_to_home(tag)
+            logger.info("【%s】包车预付或现金订单不重复发起渠道付款，继续同订单到账核验", tag)
+            self._ios_back_to_home(tag)
 
-            # 真机顺序：乘客完成支付并回首页 → 切司机 → 返回首页 → 到账详情核验同单。
-            try:
-                self.driver_ui.wait_completed()
-            except Exception:
-                self.driver_ui.snapshot("payment_verification_failed")
-                raise
-            self.completed_order_no = self.driver_ui.order_no
-            mode = "已有订单续跑完成" if self.resuming_order else "全 UI 流程完成"
-            logger.info(f"【{tag} {mode}】订单 {self.driver_ui.order_no} 已完成且已支付")
+        try:
+            self.driver_ui.wait_completed()
+        except Exception:
+            self.driver_ui.snapshot("payment_verification_failed")
+            raise
+        self.completed_order_no = self.driver_ui.order_no
+        mode = "已有订单续跑完成" if self.resuming_order else "全 UI 流程完成"
+        logger.info(f"【{tag} {mode}】订单 {self.driver_ui.order_no} 已完成且已支付")
 
     # ==================== UI 下单辅助方法 ====================
 
@@ -666,10 +616,12 @@ class TestOrderBase(iOSBase):
         self._ios_select_payment(tag, payment=self.PAYMENT)
 
     def _guard_existing_order_retry(self):
-        """发现遗留订单后关闭整例重试；重试轮不自动取消或支付已有订单。"""
+        """批次和重试轮发现遗留订单时保留现场，不自动取消或支付。"""
         self.retry_safe = False
         if getattr(self, "batch_retry", False):
-            raise RuntimeError("重试检测到遗留订单，停止当前用例，不自动取消、接续或重复付款")
+            raise PassengerExistingOrderError("重试检测到遗留订单，停止当前用例，不自动取消、接续或重复付款")
+        if getattr(self, "batch_new_order_only", False):
+            raise PassengerExistingOrderError("批次检测到乘客已有订单，停止当前用例，不自动取消、接续、重新下单或付款")
 
     def _ui_cleanup_ongoing_order(self, tag):
         """UI 方式取消遗留的进行中订单，并在需要时执行 UI 登录。
@@ -685,10 +637,17 @@ class TestOrderBase(iOSBase):
             logger.info("【%s】失败重试：WDA已就绪，重新打开乘客App后执行当前用例", tag)
         self._ios_prepare_passenger_app(tag, launch_wait=8, alert_wait=1)
         if not self._ios_ensure_logged_in(tag=tag):
-            raise RuntimeError("乘客自动登录失败，停止遗留订单处理和下单")
+            self.retry_safe = False
+            raise PassengerPageStateError("乘客真机登录或页面状态未确认；无法证明无遗留订单，停止处理和下单，不整例重试")
 
         page_texts = self._ios_get_all_texts(self.client)
         logger.info(f"【{tag}】预清理: 当前页面文本: {page_texts[:200]}")
+        waiting = any(keyword in text for text in page_texts for keyword in (
+            "正在為您呼叫車輛", "正在为您呼叫车辆", "正在為您叫車", "正在为您叫车", "附近車輛較少", "附近车辆较少"))
+        waiting_controls = any(keyword in text for text in page_texts for keyword in (
+            "取消訂單", "取消订单", "預計很快會有司機為您接單", "预计很快会有司机为您接单"))
+        if waiting and waiting_controls:
+            self._guard_existing_order_retry()
         if any(text.strip() in ("確認支付", "确认支付", "費用明細", "费用明细", "行程結束", "行程结束")
                for text in page_texts):
             self._guard_existing_order_retry()
@@ -750,6 +709,7 @@ class TestOrderBase(iOSBase):
         # 情况 1c：首页"您有N筆訂單進行中"入口卡片 → 进入详情页取消遗留订单
         page_texts = self._ios_get_all_texts(self.client)
         if any("筆訂單進行中" in t or "笔订单进行中" in t for t in page_texts):
+            self._guard_existing_order_retry()
             logger.info(f"【{tag}】预清理: 检测到首页遗留订单入口卡片，进入详情处理...")
             self._ios_click_dialog_button(
                 ["筆訂單進行中", "笔订单进行中"], tag=tag, log_prefix="预清理", wait_after=3)
@@ -772,270 +732,12 @@ class TestOrderBase(iOSBase):
 
         logger.info("【%s】预清理完成，保持乘客App前台，继续起终点配置", tag)
 
-    # ==================== 司机端接口辅助方法 ====================
-
-    def _driver_api_go_online(self, tag):
-        """接口模式阶段 0：登录→检查续跑订单，暂不出车。
-
-        出车延迟到乘客下单后、polling 前，避免 token 过早过期。
-        """
-        from ui_framework.JRYG_driver_api import DriverAPI
-        self.driver_api = DriverAPI()
-        self.driver_api.login()
-
-        # 检查是否有未完成订单
-        self.resuming_order = False
-        try:
-            serving = self.driver_api.get_serving_order()
-            order_data = (serving.get("data") or {})
-            existing_no = order_data.get("orderNo") or order_data.get("order_no")
-            if existing_no:
-                self.driver_api.order_no = existing_no
-                self.resuming_order = True
-                logger.info("【%s】接口检测到未完成订单：%s；跳过乘客清理和重复下单", tag, existing_no)
-                return
-        except RuntimeError:
-            logger.info("【%s】接口查询当前订单无返回，继续等待乘客下单后再出车", tag)
-
-        logger.info(f"【{tag}】司机接口已登录，待乘客下单后再出车听单")
-
     def _ios_ensure_passenger_logged_in(self, tag):
-        """续跑旧订单时确保乘客端已登录并进入订单详情页。
-
-        续跑场景下跳过了阶段 1/2（下单流程），乘客端可能处于未登录状态。
-        此方法：1) 拉起乘客 App → 2) 检测登录态 → 3) 未登录则自动登录 →
-        4) 登录后如有进行中订单，App 自动跳转订单详情页。
-        """
-        logger.info(f"【{tag}】续跑订单，确保乘客端已登录...")
+        """续跑时复用真机App登录态；未知页面或读取失败不触发登录。"""
         self.client.app_activate(E.PASSENGER_BUNDLE_ID)
         time.sleep(3)
-        monitor = self._ios_ensure_monitor()
-        try:
-            page = monitor.inspect(timeout=10)
-            state = page.state
-        except Exception:
-            state = "unknown"
-
-        if state in ("home_logged", "order_active", "order_complete"):
-            logger.info(f"【{tag}】乘客端已登录（state={state}），无需重新登录")
-            return
-
-        logger.info(f"【{tag}】乘客端未登录（state={state}），执行自动登录...")
-        if not self._ios_ui_login(tag=tag):
-            raise RuntimeError(f"{tag}: 续跑订单时乘客端登录失败")
-
-        # 登录后检查是否进入订单详情页
-        time.sleep(3)
-        try:
-            page = monitor.inspect(timeout=10)
-            state = page.state
-        except Exception:
-            state = "unknown"
-        logger.info(f"【{tag}】登录后页面状态: {state}")
-
-        if state == "order_active":
-            logger.info(f"【{tag}】乘客端已进入订单详情页，可以继续流转")
-        elif state == "home_logged":
-            logger.info(f"【{tag}】乘客端在首页，订单可能已完成或不存在")
-        else:
-            logger.warning(f"【{tag}】登录后页面状态={state}，继续尝试流转")
-
-    def _query_actual_driver(self, tag):
-        """polling 超时后，用乘客端 API 查询实际接单司机信息。
-
-        通过乘客端 API 查 unfinishList → order/detail，提取 order_no 和
-        driver_phone（去掉区号 +852 前缀，返回 8 位手机号）。
-
-        :return: (order_no, driver_mobile) 元组；查询失败返回 (None, None)
-        """
-        try:
-            from JRYG_Passenger_API_HK.cases.JRYG_test_hk_api import HKApiClient
-        except ImportError as exc:
-            logger.warning("【%s】无法导入 HKApiClient: %s", tag, exc)
-            return None, None
-
-        # 乘客端必须使用 UI 的账号（8位 11001727），验证码 123456
-        passenger_mobile = getattr(self, "LOGIN_PHONE", None) or "11001727"
-        passenger_captcha = getattr(self, "LOGIN_CODE", None) or "123456"
-        try:
-            client = HKApiClient()
-            # 先发验证码再登录（服务端要求）
-            client.send_auth_code(mobile=passenger_mobile)
-            time.sleep(1)
-            _, login_resp = client.login(mobile=passenger_mobile, captcha=passenger_captcha)
-            if login_resp.get("code") != 10000:
-                logger.warning("【%s】乘客端登录失败: %s", tag, login_resp.get("message"))
-                return None, None
-            client.access_token = (login_resp.get("data") or {}).get("access_token")
-            if not client.access_token:
-                logger.warning("【%s】乘客端登录无 token", tag)
-                return None, None
-
-            # 查未完成订单列表
-            _, unfinish_resp = client.get_unfinished_orders()
-            if unfinish_resp.get("code") != 10000:
-                logger.warning("【%s】查询未完成订单失败: %s", tag, unfinish_resp.get("message"))
-                return None, None
-
-            orders = (unfinish_resp.get("data") or {}).get("list") or []
-            if not orders:
-                logger.warning("【%s】乘客端无未完成订单", tag)
-                return None, None
-
-            # 取第一个未完成订单
-            order_no = orders[0].get("order_no")
-            if not order_no:
-                return None, None
-
-            # 查订单详情获取接单司机手机号
-            _, detail_resp = client.get_order_detail(order_no)
-            if detail_resp.get("code") != 10000:
-                logger.warning("【%s】查询订单详情失败: %s", tag, detail_resp.get("message"))
-                return order_no, None
-
-            driver_info = (detail_resp.get("data") or {}).get("driver") or {}
-            driver_phone = driver_info.get("mobile") or driver_info.get("driver_phone") or driver_info.get("phone") or ""
-            # 去掉 +852 前缀
-            if driver_phone.startswith("+852"):
-                driver_phone = driver_phone[4:]
-            elif driver_phone.startswith("852"):
-                driver_phone = driver_phone[3:]
-
-            if not driver_phone:
-                logger.warning("【%s】订单 %s 详情中无司机手机号", tag, order_no)
-                return order_no, None
-
-            logger.info("【%s】订单 %s 已由司机 %s 接单", tag, order_no, driver_phone)
-            return order_no, driver_phone
-
-        except Exception as exc:
-            logger.warning("【%s】查询实际接单司机异常: %s", tag, exc)
-            return None, None
-
-    def _driver_api_grab_and_flow(self, tag, stop_after="submitted"):
-        """接口模式阶段 3：接单→流转→确认账单，不操作手机。
-
-        乘客下单成功后，通过接口完成司机端全部订单流转。
-        stop_after="accepted" 时只接单不流转，不提交账单。
-
-        状态流转节奏：
-        - 非行程中状态（出发/到达上车点/到达目的地/确认账单）：间隔 3 秒
-        - 行程中状态（接载乘客）后：等待 30 秒再执行到达目的地
-
-        每个状态流转后切换到乘客端，核验订单详情页状态是否符合预期。
-        """
-        settings = self.order_settings.get("driver") or {}
-        limits = self.order_settings.get("order_validation") or {}
-
-        # 续跑已有订单时不再重新接单
-        if not self.resuming_order:
-            # 乘客已下单，司机出车听单后再 polling 派单
-            logger.info(f"【{tag}】乘客下单成功，司机接口出车听单...")
-            self.driver_api.go_online()
-            logger.info(f"【{tag}】司机接口已出车，开始等待派单")
-
-            # 等待派单
-            max_wait = limits.get("dispatch_timeout", 90)
-            try:
-                order_no = self.driver_api.wait_for_dispatch(max_wait=max_wait)
-            except RuntimeError as dispatch_exc:
-                # polling 超时：订单可能派给了其他司机
-                logger.warning("【%s】%s，尝试查询实际接单司机...", tag, dispatch_exc)
-                order_no, driver_mobile = self._query_actual_driver(tag)
-                if not order_no:
-                    logger.error("【%s】无法获取订单信息，放弃流转", tag)
-                    raise
-                if not driver_mobile:
-                    logger.error("【%s】订单 %s 无司机信息，放弃流转", tag, order_no)
-                    raise
-                # 用实际接单司机身份登录并接管订单
-                test_driver_mobile = getattr(self.driver_api, "mobile", "")
-                if driver_mobile == test_driver_mobile:
-                    # 是自己的司机但 polling 没收到，直接接管
-                    logger.info("【%s】订单 %s 由本测试司机接单，直接接管",
-                                tag, order_no)
-                else:
-                    # 订单被其他司机接走：切换为该司机身份登录接管
-                    logger.info("【%s】订单 %s 已由司机 %s 接单，切换身份完成流转",
-                                tag, order_no, driver_mobile)
-                    self.driver_api.login_as_mobile(driver_mobile)
-                # 登录后设置 order_no，跳过 accept（已被接单）
-                self.driver_api.order_no = order_no
-                self.driver_api._dispatched_order_status = 3  # 已派单
-            else:
-                # 接单
-                self.driver_api.accept_order(order_no)
-        else:
-            order_no = self.driver_api.order_no
-            logger.info("【%s】接口续跑已有订单：%s，跳过接单", tag, order_no)
-
-        if stop_after == "accepted":
-            logger.info(f"【{tag}】接口 stop_after=accepted，已接单不推进流转")
-            return
-
-        # 乘客端保持在订单详情页，司机端每个状态流转后核验页面
-        flow_interval = self.driver_api.FLOW_INTERVAL_NORMAL  # 3秒
-        onboard_wait = self.driver_api.FLOW_INTERVAL_ONBOARD  # 30秒
-
-        # 续跑旧订单时查询当前 service_status，从下一步开始流转
-        # service_status: 0=待出发, 1=已出发, 2=到达上车点, 3=行程中, 4=到达目的地
-        current_svc_status = 0
-        if self.resuming_order:
-            try:
-                serving = self.driver_api.get_serving_order()
-                serving_data = serving.get("data") or {}
-                current_svc_status = int(serving_data.get("driver_status", 0))
-                logger.info("【%s】续跑订单当前 service_status=%s，从下一步开始流转", tag, current_svc_status)
-            except Exception as exc:
-                logger.warning("【%s】查询当前 service_status 失败: %s，从头开始流转", tag, exc)
-
-        # === 出发接乘客 (service_status → 1) ===
-        if current_svc_status < 1:
-            logger.info(f"【{tag}】司机出发接乘客...")
-            self.driver_api.depart()
-            time.sleep(flow_interval)
-            self._ios_verify_passenger_order_page(tag, "出发接乘客", order_no)
-        else:
-            logger.info(f"【{tag}】跳过出发接乘客（已完成 service_status={current_svc_status}）")
-
-        # === 到达上车点 (service_status → 2) ===
-        if current_svc_status < 2:
-            logger.info(f"【{tag}】司机到达上车点...")
-            self.driver_api.arrive_pickup()
-            time.sleep(flow_interval)
-            self._ios_verify_passenger_order_page(tag, "到达上车点", order_no)
-        else:
-            logger.info(f"【{tag}】跳过到达上车点（已完成 service_status={current_svc_status}）")
-
-        # === 接载乘客（行程中）(service_status → 3) ===
-        if current_svc_status < 3:
-            logger.info(f"【{tag}】司机接载乘客，行程开始...")
-            self.driver_api.pickup_passenger()
-            logger.info(f"【{tag}】行程中，等待 {onboard_wait} 秒后继续到达目的地...")
-            time.sleep(onboard_wait)
-            self._ios_verify_passenger_order_page(tag, "行程中", order_no)
-        else:
-            logger.info(f"【{tag}】跳过接载乘客（已完成 service_status={current_svc_status}）")
-
-        # === 到达目的地 (service_status → 4) ===
-        if current_svc_status < 4:
-            logger.info(f"【{tag}】司机到达目的地...")
-            self.driver_api.arrive_destination()
-            time.sleep(flow_interval)
-            self._ios_verify_passenger_order_page(tag, "到达目的地", order_no)
-        else:
-            logger.info(f"【{tag}】跳过到达目的地（已完成 service_status={current_svc_status}）")
-
-        # === 确认账单 ===
-        # 包车和打表都传金额：包车预付金额由服务端计算，但 confirmBill
-        # 仍需 order_amount/other_amount 参数，否则返回 23000 低於最小輸入限制
-        fare = str(os.environ.get("HK_ORDER_AMOUNT", settings.get("fare", "5")))
-        surcharge = "0" if self.PAYMENT == "cash" else str(os.environ.get("HK_OTHER_AMOUNT", settings.get("surcharge", "0")))
-        self.driver_api.confirm_bill(fare=fare, surcharge=surcharge)
-        time.sleep(flow_interval)
-        self._ios_verify_passenger_order_page(tag, "确认账单", order_no)
-
-        logger.info(f"【{tag}】司机接口账单已提交，订单={order_no}")
+        if not self._ios_ensure_logged_in(tag=tag):
+            raise RuntimeError(f"{tag}: 无法确认乘客真机登录状态，保留当前页面，不重新登录或推进订单")
 
     def _ios_verify_passenger_order_page(self, tag, phase, order_no):
         """切换到乘客端核验订单详情页状态是否符合预期。
