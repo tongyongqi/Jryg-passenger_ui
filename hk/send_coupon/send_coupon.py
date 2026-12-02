@@ -8,7 +8,11 @@
 直接通过 Requests 构建 JSON Payload 提交给发券 API，规避 UI 复杂的选择及人机校检拦截，发券更极速。
 """
 
-import path_setup  # noqa: F401  — 引导 shared/ 模块路径
+
+import os, sys
+_root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '../..'))
+if _root_dir not in sys.path:
+    sys.path.insert(0, _root_dir)
 
 import json
 import os

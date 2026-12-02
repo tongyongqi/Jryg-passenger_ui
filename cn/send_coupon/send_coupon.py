@@ -8,7 +8,11 @@
 并在抓取到 Token 之后，直连大陆测试发券 API 进行极速优惠券网络发放。
 """
 
-import path_setup  # noqa: F401  — 引导 shared/ 模块路径
+
+import os, sys
+_root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '../..'))
+if _root_dir not in sys.path:
+    sys.path.insert(0, _root_dir)
 
 import asyncio
 import json

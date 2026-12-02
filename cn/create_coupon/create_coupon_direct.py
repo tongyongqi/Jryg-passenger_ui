@@ -16,7 +16,11 @@ dcms-test6-tx.jryghq.com 创建优惠券接口，不启动浏览器。
   - create_coupon_api_logger: 提供统一持久化日志落盘
 """
 
-import path_setup  # noqa: F401  — 引导 shared/ 模块路径
+
+import os, sys
+_root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '../..'))
+if _root_dir not in sys.path:
+    sys.path.insert(0, _root_dir)
 
 import json
 import os

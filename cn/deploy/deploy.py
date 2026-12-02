@@ -19,8 +19,6 @@
   - 不写入日志、不输出到命令行
 """
 
-import path_setup  # noqa: F401  — 引导 shared/ 模块路径
-
 import argparse
 import getpass
 import hashlib
@@ -41,6 +39,11 @@ from urllib.parse import quote, urlparse
 from xml.etree import ElementTree as ET
 
 import requests
+
+# 自动追加项目根目录至 Python 检索路径，保障直接运行时寻找 shared 等模块
+_root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+if _root_dir not in sys.path:
+    sys.path.insert(0, _root_dir)
 
 # Jenkins 基础地址（集团内部 Jenkins）
 DEFAULT_URL = "http://jk-tx.jryghq.com"

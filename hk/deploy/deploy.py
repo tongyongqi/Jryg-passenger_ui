@@ -25,8 +25,6 @@
   - 不写入日志、不输出到命令行
 """
 
-import path_setup  # noqa: F401  — 引导 shared/ 模块路径
-
 import argparse
 import os
 import re
@@ -34,9 +32,13 @@ import sys
 import time
 from typing import Dict, List, Optional, Sequence
 
-# 导入国内部署模块的全部功能
-import 国内环境部署 as base
-from 国内环境部署 import (
+# 自动追加项目根目录至 Python 检索路径，保障直接运行时寻找 shared 等模块
+_root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+if _root_dir not in sys.path:
+    sys.path.insert(0, _root_dir)
+
+# 导入大陆部署模块的全部功能
+from cn.deploy.deploy import (
     JenkinsError, JenkinsJob, SelectionCancelled,
     add_crumb, build_session, common_job_branches, confirm,
     deployment_parameters, discover_jobs, execute_plan,
@@ -44,6 +46,7 @@ from 国内环境部署 import (
     print_plan, save_cached_jobs,
     select_env_with_keyword, select_in_terminal, select_services_in_terminal,
 )
+from cn.deploy import deploy as base
 
 # ── 覆盖香港 Jenkins 配置 ──────────────────────────────────
 # 香港 Jenkins 地址

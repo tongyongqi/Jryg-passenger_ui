@@ -1,7 +1,11 @@
 # -*- coding: utf-8 -*-
 # 这个文件的功能是工单基础受理与信息录入的代码
 
-import path_setup  # noqa: F401  — 引导 shared/ 模块路径
+
+import os, sys
+_root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '../..'))
+if _root_dir not in sys.path:
+    sys.path.insert(0, _root_dir)
 
 import asyncio
 import os
