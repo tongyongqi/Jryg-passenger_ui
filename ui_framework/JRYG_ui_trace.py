@@ -174,6 +174,11 @@ class UITracePlugin:
         """测试会话开始时初始化录制器。"""
         from ui_framework.JRYG_order_flow import TestOrderBase
         from ui_framework.JRYG_driver_ui import DriverUIFlow
+        from ui_framework.JRYG_driver_api import DriverAPIFlow
+        for method, name in (("ensure_online", "司机接口登录与出车"),
+                             ("run", "司机接口接单与订单流转"),
+                             ("wait_completed", "接口核验本次订单完成与支付")):
+            self._patch(DriverAPIFlow, method, name, "driver")
         for method, name in PASSENGER_STEPS.items():
             self._patch(TestOrderBase, method, name, "passenger")
         for method, name in DRIVER_STEPS.items():

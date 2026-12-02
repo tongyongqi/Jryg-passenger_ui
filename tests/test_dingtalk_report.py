@@ -35,7 +35,8 @@ def successful_summary_file(summary_file):
 
 @pytest.fixture(autouse=True)
 def offline(monkeypatch):
-    for key in ("HK_IOS_DINGTALK_WEBHOOK", "HK_IOS_DINGTALK_SECRET", "HK_IOS_DINGTALK_ENABLED"):
+    for key in ("HK_IOS_DINGTALK_WEBHOOK", "HK_IOS_DINGTALK_SECRET", "HK_IOS_DINGTALK_ENABLED",
+                "HK_IOS_SCHEDULE_NOTIFICATION_MARKER"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(report.subprocess, "run", Mock(side_effect=AssertionError("禁止访问真实钥匙串")))
     monkeypatch.setattr(report.requests, "Session", Mock(side_effect=AssertionError("禁止发送真实群消息")))
@@ -101,8 +102,14 @@ def test_partial_environment_does_not_use_other_secret(monkeypatch):
 
 
 @pytest.mark.parametrize("http,code,status", [(200, 0, "sent"), (200, 310000, "rejected"), (503, 0, "unconfirmed")])
-def test_signed_post_once_no_redirect_or_retry(successful_summary_file, monkeypatch, http, code, status):
+@pytest.mark.parametrize("outcome,exit_code", [("passed", 0), ("failed", 1), ("interrupted", 143)])
+def test_signed_post_once_no_redirect_or_retry(successful_summary_file, monkeypatch, http, code, status, outcome, exit_code):
     summary_file = successful_summary_file
+    if exit_code:
+        value = json.loads(summary_file.read_text())
+        value["exit_code"] = exit_code
+        value["cases"][0].update(status=outcome, exit_code=exit_code)
+        summary_file.write_text(json.dumps(value))
     webhook = "https://oapi.dingtalk.com/robot/send?access_token=fake"
     secret = "SECfake"
     monkeypatch.setattr(report, "robot_credentials", Mock(return_value=(webhook, secret)))
@@ -171,7 +178,7 @@ def test_unsuccessful_summary_never_loads_secret_or_posts(successful_summary_fil
         path.write_text("{" if fault == "malformed" else json.dumps(summary), encoding="utf-8")
     credentials = Mock(side_effect=AssertionError("失败不读取凭据"))
     monkeypatch.setattr(report, "robot_credentials", credentials)
-    expected = {"status": "skipped", "reason": "batch_not_successful"}
+    expected = {"status": "skipped", "reason": "batch_not_final"}
     assert report.send_report(path) == expected
     sender = Mock(side_effect=AssertionError("失败不进入发送函数"))
     monkeypatch.setattr(report, "send_report", sender)
@@ -225,15 +232,9 @@ def test_parent_batch_only_sends_success_after_final_report(tmp_path, monkeypatc
     assert len(calls) == (1 if outcome == "interrupted" else len(report.CASE_LABELS))
     result_file = next(tmp_path.glob("batches/*/batch_result.json"))
     result = json.loads(result_file.read_text())
-    if outcome == "success":
-        notification.assert_called_once_with(result_file)
-        assert observed == [result]
-        expected_status = "sent"
-    else:
-        notification.assert_not_called()
-        assert observed == []
-        expected_status = "skipped"
-    assert json.loads(result_file.with_name("dingtalk_result.json").read_text())["status"] == expected_status
+    notification.assert_called_once_with(result_file)
+    assert observed == [result]
+    assert json.loads(result_file.with_name("dingtalk_result.json").read_text())["status"] == "sent"
     report.subprocess.run.assert_not_called()
     report.requests.Session.assert_not_called()
     assert result["exit_code"] == expected

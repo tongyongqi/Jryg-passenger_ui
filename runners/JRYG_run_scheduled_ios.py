@@ -1,4 +1,4 @@
-"""每天10:03执行香港iOS批次；系统须提前唤醒，锁屏时从钥匙串读取密码自动解锁。"""
+"""每天06:00执行香港iOS批次；系统须提前唤醒，锁屏时从钥匙串读取密码自动解锁。"""
 
 import argparse
 from contextlib import contextmanager
@@ -14,14 +14,16 @@ import sys
 
 
 PROJECT = Path(__file__).resolve().parents[1]
+if str(PROJECT) not in sys.path:
+    sys.path.insert(0, str(PROJECT))
 LABEL = "com.jryg.hk-ios.daily"
 REPORT_DIR = PROJECT / "report"
 LOG_DIR = PROJECT / "logs" / "scheduled"
 PYTHON = PROJECT / ".venv" / "bin" / "python"
 ENTRY = PROJECT / "JRYG_run_six_scenarios_ios.py"
 UNLOCK_SCRIPT = PROJECT / "runners" / "JRYG_unlock_mac.sh"
-WINDOW_START = clock_time(10, 3)
-WINDOW_END = clock_time(10, 13)
+WINDOW_START = clock_time(6, 0)
+WINDOW_END = clock_time(6, 10)
 
 
 def log(message):
@@ -84,9 +86,42 @@ def _dingtalk_enabled():
     return bool(data.get("dingtalk", {}).get("enabled", True))
 
 
-def execute_batch():
+def notification_marker():
+    return REPORT_DIR / "scheduled" / datetime.now().strftime("%Y%m%d") / "notification.json"
+
+
+def notify_schedule_failure(reason_code):
+    """缺少本次批次通知时发送启动失败摘要，不重发已有通知。"""
+    marker = notification_marker()
+    if marker.exists():
+        return
+    previous = {key: os.environ.get(key) for key in
+                ("HK_IOS_DINGTALK_ENABLED", "HK_IOS_SCHEDULE_NOTIFICATION_MARKER")}
+    try:
+        from ui_framework.JRYG_dingtalk_report import CASE_LABELS, notify_batch
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        summary = {"exit_code": 2, "startup_failure": True, "reason_code": reason_code,
+                   "cases": [{"case": case, "status": "not_run"} for case in CASE_LABELS]}
+        path = marker.with_name("batch_result.json")
+        path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.environ["HK_IOS_SCHEDULE_NOTIFICATION_MARKER"] = str(marker)
+        os.environ["HK_IOS_DINGTALK_ENABLED"] = (previous["HK_IOS_DINGTALK_ENABLED"] or "1") if _dingtalk_enabled() else "0"
+        notify_batch(path)
+    except (Exception, KeyboardInterrupt) as exc:
+        log(f"启动失败通知未确认（{type(exc).__name__}），不影响任务退出码，不自动重发")
+    finally:
+        for key, value in previous.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+def execute_batch(notification_marker=None):
     environment = os.environ.copy()
-    environment["HK_IOS_DINGTALK_ENABLED"] = "1" if _dingtalk_enabled() else "0"
+    environment["HK_IOS_DINGTALK_ENABLED"] = (environment.get("HK_IOS_DINGTALK_ENABLED") or "1") if _dingtalk_enabled() else "0"
+    if notification_marker is not None:
+        environment["HK_IOS_SCHEDULE_NOTIFICATION_MARKER"] = str(notification_marker)
     environment["PATH"] = ":".join(dict.fromkeys([
         str(PYTHON.parent), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin",
         "/usr/sbin", "/sbin", *environment.get("PATH", "").split(":"),
@@ -117,10 +152,11 @@ def execute_batch():
 def run_scheduled():
     now = datetime.now()
     if not in_schedule_window(now):
-        log("不在10:03—10:13启动窗口；跳过睡眠后迟到补跑，不下单或付款")
+        log("不在06:00—06:10启动窗口；跳过睡眠后迟到补跑，不下单或付款")
         return 0
     if not PYTHON.is_file() or not os.access(PYTHON, os.X_OK) or not ENTRY.is_file():
         log("项目Python或六场景入口不存在，停止任务")
+        notify_schedule_failure("entry_missing")
         return 2
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
     with (REPORT_DIR / ".ios-scheduled.lock").open("a+") as lock:
@@ -134,18 +170,24 @@ def run_scheduled():
         if previous.get("date") == now.date().isoformat():
             log("当天已启动过定时批次，不因失败或重新唤醒自动重跑")
             return 0
+        if notification_marker().exists():
+            log("当天任务通知已处理，不因启动失败或重新唤醒自动重跑")
+            return 0
         state = mac_state()
         log("Mac系统已运行；锁屏状态：" + {True: "已锁屏", False: "未锁屏", None: "无法确认"}[state["locked"]])
         if not state["logged_in"]:
             log("未确认当前用户已登录控制台；需先登录Mac，不能自动越过登录或FileVault")
+            notify_schedule_failure("session_unavailable")
             return 2
         if not state["ac_power"]:
             log("Mac未接电，跳过定时批次；防系统休眠保护需要AC供电")
+            notify_schedule_failure("session_unavailable")
             return 2
         with awake_for_run():
             state = mac_state()
             if not state["logged_in"] or not state["ac_power"]:
                 log("唤醒准备期间用户会话或供电发生变化，停止，不启动订单")
+                notify_schedule_failure("session_unavailable")
                 return 2
             # 检测到锁屏时从钥匙串读取密码自动解锁
             if state["locked"]:
@@ -173,19 +215,21 @@ def run_scheduled():
             log("已申请点亮显示器及运行期防休眠；屏幕已解锁，准备启动六场景")
             log("启动香港iOS六场景；沿用批次锁、iPhone解锁、安全准备单次重试、最终失败记录后继续与钉钉报告")
             try:
-                exit_code = execute_batch()
+                exit_code = execute_batch(notification_marker=notification_marker())
             except Exception as exc:
                 exit_code = 2
                 log(f"任务启动异常（{type(exc).__name__}），不自动重试")
             record.update(status="completed" if exit_code == 0 else "failed", exit_code=exit_code,
                           finished_at=datetime.now().isoformat(timespec="seconds"))
             state_file.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+            if not notification_marker().exists():
+                notify_schedule_failure("runner_failed")
             return exit_code
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Mac先由pmset提前唤醒，10:03启动UI自动化；锁屏时自动解锁")
-    parser.add_argument("--run", action="store_true", help="在下午窗口真实执行订单和付款，不自动重试")
+    parser = argparse.ArgumentParser(description="Mac先由pmset提前唤醒，06:00启动UI自动化；锁屏时自动解锁")
+    parser.add_argument("--run", action="store_true", help="在上午06:00—06:10启动窗口真实执行订单和付款，不自动重试")
     args = parser.parse_args(argv)
     if sys.platform != "darwin" or os.getuid() == 0:
         log("必须由已登录的普通macOS用户运行，不以root执行订单")
@@ -195,11 +239,13 @@ def main(argv=None):
             return run_scheduled()
         state = mac_state()
         log("只读检查：" + json.dumps(state, ensure_ascii=False))
-        log("休眠中的电脑无法执行此脚本；需提前设置每日09:58的pmset唤醒，解锁脚本会自动解除屏幕锁定")
+        log("休眠中的电脑无法执行此脚本；需提前设置每日05:55的pmset唤醒，解锁脚本会自动解除屏幕锁定")
         log("未执行订单，未唤醒显示器，未启用定时任务")
         return 0
     except Exception as exc:
         log(f"定时入口失败（{type(exc).__name__}），停止，不重跑订单")
+        if args.run and in_schedule_window(datetime.now()):
+            notify_schedule_failure("entry_failed")
         return 2
 
 

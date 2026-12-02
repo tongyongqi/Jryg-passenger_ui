@@ -114,7 +114,7 @@ def test_resume_only_explicit_login_ui_delegates_app_login(flow, status):
 
 @pytest.mark.parametrize("resume", [False, True])
 @pytest.mark.parametrize("car,payment,paid", [("charter", "alipay", True), ("meter", "epayment", False)])
-def test_order_flow_always_uses_ui_even_when_legacy_api_is_enabled(flow, monkeypatch, resume, car, payment, paid):
+def test_passenger_ui_flow_preserved_with_configured_driver_helper(flow, monkeypatch, resume, car, payment, paid):
     monkeypatch.setenv("HK_DRIVER_API_ENABLED", "1")
     monkeypatch.setitem(orders.SETTINGS, "driver_api", {"enabled": True})
     flow.CAR_TYPE, flow.PAYMENT = car, payment
@@ -149,13 +149,31 @@ def test_order_flow_always_uses_ui_even_when_legacy_api_is_enabled(flow, monkeyp
         flow._ios_complete_payment.assert_called_once()
 
 
-def test_ui_order_module_has_no_api_constructor_or_business_api_attributes():
-    tree = ast.parse(inspect.getsource(orders))
-    assert not any(isinstance(node, ast.ImportFrom) and node.module == "ui_framework.JRYG_driver_api"
-                   for node in ast.walk(tree))
-    assert not any(isinstance(node, ast.Attribute) and node.attr == "driver_api" for node in ast.walk(tree))
-    assert not hasattr(TestOrderBase, "_driver_api_go_online")
-    assert not hasattr(TestOrderBase, "_driver_api_grab_and_flow")
+def test_passenger_order_actions_still_use_ui_with_driver_api_adapter():
+    import textwrap
+    tree = ast.parse(textwrap.dedent(inspect.getsource(TestOrderBase._run_order_flow)))
+    methods = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
+    assert {"_ios_configure_addresses", "_ios_select_car_type", "_ios_select_payment",
+            "_ios_complete_payment", "_click_call_and_check_login_then_retry",
+            "_charter_click_call_and_select_payment"}.issubset(methods)
+    assert "run_full_flow" not in methods
+    assert "login_as_mobile" not in methods
+
+
+@pytest.mark.parametrize("texts,result", [
+    (["正在為您呼叫車輛", "預計很快會有司機為您接單"], "success"),
+    (["訂單已取消"], "fail"),
+    (["確認取消訂單"], "cancel_confirmation"),
+    (["确认取消订单"], "cancel_confirmation"),
+    (["是否要取消訂單"], "cancel_confirmation"),
+    ([], "timeout"),
+])
+def test_order_wait_never_accepts_unknown_business_alert(flow, texts, result):
+    flow._ios_get_all_texts = Mock(return_value=texts)
+    assert flow._ios_wait_order_result("offline", max_checks=1) == result
+    flow.client.alert.accept.assert_not_called()
+    flow.client.click.assert_not_called()
+    flow.client.return_value.click.assert_not_called()
 
 
 def test_batch_rejects_api_order_without_real_ui_completion():

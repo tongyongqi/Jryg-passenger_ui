@@ -233,9 +233,16 @@ class CompletedOrderGate:
         instance = item.instance
         driver = getattr(instance, "driver_ui", None)
         order_no = getattr(instance, "completed_order_no", None)
+        api_verified = True
+        if getattr(driver, "backend", None) == "api":
+            receipt = getattr(driver, "completion_verification", None)
+            api_verified = (isinstance(receipt, dict)
+                            and receipt.get("order_no") == order_no == driver.bound_order_no
+                            and receipt.get("order_status") == 8 and receipt.get("pay_status") == 1
+                            and receipt.get("source") == "/driverApi/order/tripDetail")
         if (not order_no or driver is None or driver.last_phase != "complete"
                 or order_no != driver.order_no or driver.awaiting_new_order
-                or order_no in driver.completed_before_run):
+                or order_no in driver.completed_before_run or not api_verified):
             self.failures.append(failure_detail("call", "AssertionError", reason_code="completion_gate",
                                                driver_phase=getattr(driver, "last_phase", None)))
             outcome.force_exception(AssertionError("当前订单未通过完成且已支付核验，本用例失败并记录原因"))

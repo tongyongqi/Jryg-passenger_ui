@@ -13,6 +13,16 @@ def settings_or_default(settings=None):
     return settings or {}
 
 
+def driver_api_enabled(settings=None):
+    settings = settings_or_default(settings)
+    override = os.environ.get("HK_DRIVER_API_ENABLED")
+    if override is not None:
+        if override.lower() not in ("0", "1", "false", "true"):
+            raise RuntimeError("HK_DRIVER_API_ENABLED 必须为 0/1 或 false/true")
+        return override.lower() in ("1", "true")
+    return (settings.get("driver_api") or {}).get("enabled", False) is True
+
+
 def normalized_wda(url):
     """校验无凭据的WDA根地址并归一化localhost，用于比较是否共用设备。"""
     parsed = urlsplit(url)

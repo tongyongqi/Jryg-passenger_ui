@@ -2131,18 +2131,13 @@ class iOSBase(HKIOSPaymentMixin):
 
         :return: "success"=下单成功, "too_close"=距离太近需切换终点,
                  "cashier"=已进入收银台, "estimate_updated"=预估更新需同路线重选,
-                 "fail"=下单失败, "timeout"=超时无结果。
+                 "fail"=下单失败, "timeout"=超时无结果,
+                 "cancel_confirmation"=取消确认弹窗，保留现场不操作。
         """
         logger.info(f"  >> [{tag}] 等待下单结果...")
         result = "timeout"
         for wait_sec in range(max_checks):
             time.sleep(1)
-
-            # 弹窗检测：每次读取页面前先关闭可能出现的弹窗
-            try:
-                self.client.alert.accept()
-            except Exception:
-                pass
 
             page_texts = self._ios_get_all_texts(self.client)
             logger.info(f"  [{tag} {wait_sec}s] 页面文本: {page_texts[:200]}")
@@ -2151,6 +2146,11 @@ class iOSBase(HKIOSPaymentMixin):
                 logger.warning(f"  [{tag} {wait_sec*2}s] 下单失败")
                 result = "fail"
                 break
+
+            if any(any(kw in text for kw in ("確認取消", "确认取消", "確定取消", "确定取消", "是否取消", "是否要取消"))
+                   for text in page_texts):
+                logger.warning("【%s】检测到取消确认弹窗，保留现场，不确认取消、不当作下单成功", tag)
+                return "cancel_confirmation"
 
             if any(kw in text for text in page_texts for kw in E.CASHIER_PAGE_KEYWORDS):
                 logger.info("【%s】已进入收银台，不再重试确认呼叫", tag)
