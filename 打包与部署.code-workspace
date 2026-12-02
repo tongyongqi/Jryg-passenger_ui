@@ -6,5 +6,13 @@
 		{
 			"path": "../CreateandDistributeCoupons"
 		}
-	]
+	],
+	"settings": {
+		"workbench.tree.indent": 16,
+		"workbench.startupEditor": "none",
+		"files.defaultLanguage": "markdown",
+		"workbench.editorAssociations": {
+			"MENU.md": "vscode.markdown.preview.editor"
+		}
+	}
 }
