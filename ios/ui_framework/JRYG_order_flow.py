@@ -70,7 +70,7 @@ PAYMENT_LABELS = {
 
 
 class TestOrderBase(iOSBase):
-    """参数化乘客下单与司机全 UI 接单流转基类。
+    """参数化乘客 UI 下单与司机接口/UI 辅助流转基类。
 
     子类设置 CAR_TYPE 和 PAYMENT；电子支付后付可用 FINAL_PAYMENT 选择渠道，无需重写流程。
     本基类不直接执行（__test__ = False），由子类继承后设置参数。
@@ -94,10 +94,15 @@ class TestOrderBase(iOSBase):
 
     def _driver_parser(self):
         """提供司机参数解析器供统一校验费用及时限，平台子类可替换默认值。"""
-        return driver_parser()
+        from ui_framework.JRYG_driver_runtime import driver_api_enabled
+        return driver_parser(wda_url="") if driver_api_enabled(self.order_settings) else driver_parser()
 
     def _create_driver_flow(self, args):
-        """以已解析参数创建司机UI状态机，平台子类可复用既有Android客户端。"""
+        """创建司机辅助后端；乘客下单和支付始终使用 UI。"""
+        from ui_framework.JRYG_driver_runtime import driver_api_enabled
+        if driver_api_enabled(self.order_settings):
+            from ui_framework.JRYG_driver_api import DriverAPIFlow
+            return DriverAPIFlow(args)
         return DriverUIFlow(args)
 
     @property
@@ -147,12 +152,16 @@ class TestOrderBase(iOSBase):
             else:
                 logger.error(f"【{tag}】流程异常（{type(exc).__name__}: {exc}）")
             raise
+        finally:
+            driver = getattr(self, "driver_ui", None)
+            if getattr(driver, "backend", None) == "api":
+                driver.close()
 
     def _run_order_flow(self, tag, stop_after, car_label="", pay_label=""):
         """实际订单流程实现，由 test_order_flow 包裹异常处理后调用。"""
 
         logger.info("=" * 60)
-        logger.info("【阶段 0】司机端：打开 App→UI 出车，复用真机登录，不调用业务API")
+        logger.info("【阶段 0】准备司机辅助：按配置接口出车或 UI 出车")
         logger.info("=" * 60)
         self._driver_ui_go_online(tag)
 
@@ -205,7 +214,7 @@ class TestOrderBase(iOSBase):
             self._ios_screenshot(f"JRYG_{self.CAR_TYPE}_{self.PAYMENT}_03_order_success.png")
 
         logger.info("=" * 60)
-        logger.info("【阶段 3】司机 UI：接单→到达上车点→接载→到达目的地→确认账单")
+        logger.info("【阶段 3】司机辅助：接单→到达上车点→接载→到达目的地→确认账单")
         logger.info("=" * 60)
         self._driver_ui_grab_and_flow(tag)
         if stop_after == "accepted":
@@ -241,7 +250,7 @@ class TestOrderBase(iOSBase):
             self.driver_ui.snapshot("payment_verification_failed")
             raise
         self.completed_order_no = self.driver_ui.order_no
-        mode = "已有订单续跑完成" if self.resuming_order else "全 UI 流程完成"
+        mode = "已有订单续跑完成" if self.resuming_order else "乘客 UI 与司机辅助流程完成"
         logger.info(f"【{tag} {mode}】订单 {self.driver_ui.order_no} 已完成且已支付")
 
     # ==================== UI 下单辅助方法 ====================
@@ -904,7 +913,12 @@ class TestOrderBase(iOSBase):
 
     def _driver_ui_go_online(self, tag):
         """仅未完成订单续跑；启动前已完成订单退回听单后新下单，不能冒充本次结果。"""
-        self.driver_runtime = self._resolve_driver_runtime()
+        from types import SimpleNamespace
+        from ui_framework.JRYG_driver_runtime import driver_api_enabled
+        if driver_api_enabled(self.order_settings):
+            self.driver_runtime = SimpleNamespace(wda_url="")
+        else:
+            self.driver_runtime = self._resolve_driver_runtime()
         args = self._driver_parser().parse_args(["--wda-url", self.driver_runtime.wda_url, "--stop-after", "online"])
         self.driver_ui = self._create_driver_flow(args)
         self.resuming_order = self.driver_ui.ensure_online(resume_existing=not getattr(self, "batch_new_order_only", False))
@@ -912,10 +926,10 @@ class TestOrderBase(iOSBase):
             logger.info("【%s】检测到已有订单，当前阶段：%s；跳过乘客清理和重复下单", tag,
                         PHASE_NAMES[self.driver_ui.last_phase])
         else:
-            logger.info(f"【{tag}】司机 UI 已确认听单，继续乘客下单")
+            logger.info(f"【{tag}】司机辅助已就绪，继续乘客 UI 下单")
 
     def _driver_ui_grab_and_flow(self, tag):
-        """乘客下单后切回司机，UI 接单、滑动状态并提交测试账单，不请求业务 API。"""
+        """通过已选择的司机后端接单、流转并提交账单；乘客支付保持 UI。"""
         settings = self.order_settings.get("driver") or {}
         stop_after = os.environ.get("HK_DRIVER_UI_STOP_AFTER", "submitted")
         limits = self.order_settings.get("order_validation") or {}

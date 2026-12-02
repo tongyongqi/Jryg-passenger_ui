@@ -112,6 +112,43 @@ SOCKET_GATEWAY_HOST = "gateway-test.sunlightmobility.hk"
 SOCKET_GATEWAY_PORT = 9527
 
 
+def _dispatch_orders(response):
+    """只解析已知订单容器；多订单或身份冲突不能任取第一条。"""
+    if not isinstance(response, dict) or "data" not in response:
+        raise RuntimeError("司机订单响应缺少 data，不能确认派单或无遗留订单")
+    data = response["data"]
+    if not isinstance(data, (dict, list)):
+        raise RuntimeError("司机订单数据格式不正确")
+    candidates = []
+
+    def visit(value):
+        if isinstance(value, list):
+            for item in value:
+                visit(item)
+            return
+        if not isinstance(value, dict):
+            raise RuntimeError("司机订单容器格式不正确")
+        numbers = {str(value[key]) for key in ("order_no", "orderNo", "orderCode") if value.get(key)}
+        if len(numbers) > 1:
+            raise RuntimeError("司机订单身份字段冲突，禁止接单")
+        if numbers:
+            candidates.append((numbers.pop(), value))
+        for key in ("order", "list"):
+            if key in value and value[key] is not None:
+                visit(value[key])
+
+    visit(data)
+    unique = {number for number, _ in candidates}
+    if len(unique) > 1:
+        raise RuntimeError("司机收到多个订单，无法唯一绑定本次派单，禁止接单")
+    if candidates:
+        statuses = {str(value.get("order_status", 0)) for _, value in candidates}
+        if len(statuses) > 1:
+            raise RuntimeError("同订单派单状态冲突，禁止接单")
+        return candidates[0]
+    return None
+
+
 def _generate_sign(params):
     """生成司机端请求签名（MD5 大写）。
 
@@ -230,12 +267,12 @@ class DriverAPI:
             final_body = dict(body)
             final_body["nonce"] = nonce
             headers = self._build_headers(sign=sign)
-            logger.info("【司机接口】POST %s | body=%s | sign=%s", uri, final_body, sign)
+            logger.info("【司机接口】POST %s", uri)
             try:
                 resp = self.session.post(url, data=final_body, headers=headers, timeout=timeout)
             except requests.exceptions.ConnectionError as e:
                 raise RuntimeError(f"无法连接 {self.base_url}: {e}") from e
-            logger.info("【司机接口】响应 status=%d | body=%s", resp.status_code, resp.text[:200])
+            logger.info("【司机接口】响应 status=%d", resp.status_code)
             return self._parse_response(resp)
         return self._with_token_retry(_do)
 
@@ -254,12 +291,12 @@ class DriverAPI:
             send_params = dict(query_params or {})
             send_params["nonce"] = nonce
             headers = self._build_headers(sign=sign)
-            logger.info("【司机接口】GET %s | params=%s | sign=%s", uri, query_params, sign)
+            logger.info("【司机接口】GET %s", uri)
             try:
                 resp = self.session.get(url, params=send_params, headers=headers, timeout=timeout)
             except requests.exceptions.ConnectionError as e:
                 raise RuntimeError(f"无法连接 {self.base_url}: {e}") from e
-            logger.info("【司机接口】响应 status=%d | body=%s", resp.status_code, resp.text[:200])
+            logger.info("【司机接口】响应 status=%d", resp.status_code)
             return self._parse_response(resp)
         return self._with_token_retry(_do)
 
@@ -268,7 +305,7 @@ class DriverAPI:
         try:
             return action()
         except RuntimeError as exc:
-            if "10301" in str(exc):
+            if self.token and "10301" in str(exc):
                 logger.warning("【司机接口】返回 Token无效，重新登录后重试")
                 self.login()
                 return action()
@@ -276,25 +313,17 @@ class DriverAPI:
 
     def _parse_response(self, resp):
         """解析 HTTP 响应为 JSON 并校验业务码。"""
-        text = resp.text.strip()
-        if not text:
-            data = {"code": 10000, "data": {}, "message": ""}
-        else:
-            try:
-                data = resp.json()
-            except ValueError:
-                logger.error("【司机接口】响应非JSON: %s", text[:200])
-                raise RuntimeError(f"响应解析失败: {text[:200]}")
-
+        if not 200 <= resp.status_code < 300:
+            raise RuntimeError(f"司机接口 HTTP 失败: status={resp.status_code}")
+        try:
+            data = resp.json()
+        except ValueError:
+            raise RuntimeError("司机接口响应为空或非 JSON，不认定业务成功") from None
+        if not isinstance(data, dict):
+            raise RuntimeError("司机接口响应格式不正确")
         code_val = data.get("code")
-        # 港版接口 code=10000 表示成功
-        # 20156="請按照導航繼續送乘客" 是业务提示，不阻断流程
-        # 20150="订单状态不正确" 在复用旧订单时可能出现，不阻断
-        # 23000="服務暫時出現問題" 在已自动派单时grab会返回，已在前置逻辑跳过
-        if code_val not in (10000, 0, 200, None, 20156, 20150):
-            msg = data.get("message") or data.get("msg") or "未知错误"
-            logger.error("【司机接口】业务失败: code=%s, msg=%s", code_val, msg)
-            raise RuntimeError(f"司机接口业务失败: code={code_val}, msg={msg}")
+        if code_val not in (10000, 0, 200):
+            raise RuntimeError(f"司机接口业务失败: code={code_val}")
 
         return data
 
@@ -459,23 +488,19 @@ class DriverAPI:
 
         deadline = time.monotonic() + max_wait
         while time.monotonic() < deadline:
-            data = self._get(PATH_POLLING, query_params={"order_type": "0"})
-            order_data = data.get("data") or {}
-            # 派单数据可能在 data.order 或 data.list 中
-            order_no = (
-                order_data.get("order_no")
-                or order_data.get("orderNo")
-                or order_data.get("orderCode")
-            )
-            if order_no:
+            remaining = deadline - time.monotonic()
+            data = self._get(PATH_POLLING, query_params={"order_type": "0"},
+                             timeout=max(0.1, min(DEFAULT_TIMEOUT, remaining)))
+            candidate = _dispatch_orders(data)
+            if candidate:
+                order_no, order_data = candidate
                 self.order_no = order_no
-                # 记录订单状态，用于判断是否需要 grab
                 self._dispatched_order_status = order_data.get("order_status", 0)
                 self._dispatched_service_status = order_data.get("order_service_status", 0)
                 logger.info("【司机接口】收到派单: orderNo=%s, order_status=%s, service_status=%s",
                             order_no, self._dispatched_order_status, self._dispatched_service_status)
                 return order_no
-            time.sleep(POLLING_INTERVAL)
+            time.sleep(min(POLLING_INTERVAL, max(0, deadline - time.monotonic())))
 
         raise RuntimeError(f"等待派单超时（{max_wait}秒），未收到订单")
 
@@ -495,9 +520,13 @@ class DriverAPI:
         if not order_no:
             raise RuntimeError("接单需要订单号，请先调用 wait_for_dispatch 或传入 order_no")
 
-        # order_status=3 且 service_status>=1 表示系统已自动派单，无需手动 grab
-        dispatched_status = getattr(self, "_dispatched_order_status", 0)
-        if dispatched_status >= 3:
+        try:
+            dispatched_status = int(getattr(self, "_dispatched_order_status", 0))
+        except (TypeError, ValueError):
+            raise RuntimeError("派单状态格式不正确，不能判断是否接单") from None
+        if dispatched_status > 3:
+            raise RuntimeError("派单已超出新接单阶段，不接续或冒用旧订单")
+        if dispatched_status == 3:
             logger.info("【司机接口】订单 %s 已自动派单(status=%s)，跳过 grab",
                         order_no, dispatched_status)
             self.order_no = order_no
@@ -678,3 +707,138 @@ class DriverAPI:
 
         logger.info("【司机接口】全流程完成: orderNo=%s", order_no)
         return order_no
+
+
+class DriverAPIFlow:
+    """乘客 UI 的司机接口辅助，沿用公共编排阶段，不连接司机 WDA。"""
+
+    backend = "api"
+
+    def __init__(self, args, api=None):
+        self.args = args
+        self.api = api or DriverAPI(mobile=args.mobile, code=args.code)
+        self.order_no = None
+        self.last_phase = "unknown"
+        self.awaiting_new_order = False
+        self.completed_before_run = set()
+        self.bound_order_no = None
+        self.completion_verification = None
+        self._bill_attempted = False
+        self._cash_attempted = False
+
+    @staticmethod
+    def _order_number(response):
+        candidate = _dispatch_orders(response)
+        return candidate[0] if candidate else None
+
+    def _require_location(self):
+        socket = self.api._socket
+        if socket is None or not socket.confirm_location(timeout=self.args.step_timeout):
+            raise RuntimeError("司机定位与心跳回执未确认，停止，不继续下单或流转")
+
+    def ensure_online(self, resume_existing=False):
+        self.api.login()
+        for response in (self.api.get_serving_order(),
+                         self.api._get(PATH_POLLING, {"order_type": "0"})):
+            old_order = self._order_number(response)
+            if old_order:
+                self.completed_before_run.add(str(old_order))
+                raise RuntimeError("司机存在遗留或已派发订单，保留现场，不接续、不取消、不重新下单")
+        self.api.order_no = None
+        self.api.go_online()
+        self._require_location()
+        self.last_phase = "online"
+        self.awaiting_new_order = True
+        return False
+
+    def _service_order(self):
+        response = self.api._get(PATH_SERVICE_DETAIL, {"order_no": self.order_no})
+        order = (response.get("data") or {}).get("order")
+        if not isinstance(order, dict):
+            raise RuntimeError("服务详情缺少订单字段，停止流转")
+        returned = order.get("order_no")
+        if not returned or str(returned) != self.order_no:
+            raise RuntimeError("司机服务详情订单号缺失或返回其他订单，停止流转")
+        return order
+
+    def run(self):
+        if not self.awaiting_new_order or self.bound_order_no:
+            raise RuntimeError("司机接口仅处理本轮新派单，不重复接单或提交账单")
+        self._require_location()
+        try:
+            order_no = self.api.wait_for_dispatch(max_wait=self.args.dispatch_timeout)
+        except RuntimeError as exc:
+            if "等待派单超时" in str(exc):
+                from ui_framework.JRYG_driver_ui import DriverDispatchTimeout
+                raise DriverDispatchTimeout("司机接口等待派单超时，不重新下单") from exc
+            raise
+        self.order_no = str(order_no)
+        if self.order_no in self.completed_before_run:
+            raise RuntimeError("派单是启动前旧订单，不能作为本次结果")
+        self.bound_order_no = self.order_no
+        self.awaiting_new_order = False
+        self.api.accept_order(self.order_no)
+        self.last_phase = "departure"
+        time.sleep(self.api.FLOW_INTERVAL_NORMAL)
+        order = self._service_order()
+        try:
+            start_lat, start_lng = float(order["start_lat"]), float(order["start_lng"])
+            end_lat, end_lng = float(order["end_lat"]), float(order["end_lng"])
+        except (KeyError, TypeError, ValueError):
+            raise RuntimeError("订单起终点坐标缺失，停止，不使用固定地点冒充本次行程") from None
+        self.api._socket.lat, self.api._socket.lng = start_lat, start_lng
+        self._require_location()
+        if self.args.stop_after == "accepted":
+            return
+        self.api._post(PATH_SERVICE_CHANGE, {"order_no": self.order_no,
+                       "service_status": STATUS_ARRIVAL, "latitude": start_lat, "longitude": start_lng})
+        self.last_phase = "pickup"
+        time.sleep(self.api.FLOW_INTERVAL_NORMAL)
+        self.api._post(PATH_SERVICE_CHANGE, {"order_no": self.order_no,
+                       "service_status": STATUS_ONBOARD, "latitude": start_lat, "longitude": start_lng})
+        self.last_phase = "onboard"
+        time.sleep(self.api.FLOW_INTERVAL_ONBOARD)
+        self.api._socket.lat, self.api._socket.lng = end_lat, end_lng
+        self._require_location()
+        self.api._post(PATH_SERVICE_CHANGE, {"order_no": self.order_no,
+                       "service_status": STATUS_DESTINATION, "latitude": end_lat, "longitude": end_lng})
+        self.last_phase = "bill"
+        self._bill_attempted = True
+        self.api.confirm_bill(fare=self.args.fare if self.args.car_type == "meter" else None,
+                              surcharge=self.args.surcharge if self.args.car_type == "meter" else None)
+        self.last_phase = "unpaid"
+        if self.args.payment == "cash":
+            if not self.args.cash_collected or self._cash_attempted:
+                raise RuntimeError("现金收款未授权或已提交，禁止重复确认")
+            self._cash_attempted = True
+            self.api._post(PATH_SERVICE_CHANGE, {"order_no": self.order_no,
+                           "service_status": STATUS_CONFIRM, "latitude": end_lat, "longitude": end_lng})
+
+    def wait_completed(self):
+        if not self.bound_order_no or self.order_no != self.bound_order_no or self.awaiting_new_order:
+            raise RuntimeError("没有绑定本次新订单，不能核验完成结果")
+        deadline = time.monotonic() + self.args.payment_timeout
+        while time.monotonic() < deadline:
+            response = self.api._get(PATH_TRIP_DETAIL, {"order_no": self.bound_order_no},
+                                     timeout=max(0.1, min(DEFAULT_TIMEOUT, deadline - time.monotonic())))
+            order = (response.get("data") or {}).get("order")
+            if not isinstance(order, dict) or "order_status" not in order or "pay_status" not in order:
+                raise RuntimeError("行程详情缺少完成或支付状态，不能判定成功")
+            returned = order.get("order_no")
+            if not returned or str(returned) != self.bound_order_no:
+                raise RuntimeError("行程详情订单号缺失或返回其他订单，停止同订单核验")
+            if str(order["order_status"]) == "8" and str(order["pay_status"]) == "1":
+                self.completion_verification = {"order_no": self.bound_order_no,
+                                                "order_status": 8, "pay_status": 1,
+                                                "source": PATH_TRIP_DETAIL}
+                self.last_phase = "complete"
+                return self.completion_verification
+            time.sleep(min(POLLING_INTERVAL, max(0, deadline - time.monotonic())))
+        raise TimeoutError("本次订单未在时限内完成且支付，不重提账单、不重复付款")
+
+    def snapshot(self, name):
+        logger.info("【司机接口状态】%s | phase=%s | order=%s", name, self.last_phase, self.order_no)
+
+    def close(self):
+        self.api._stop_socket_location()
+        self.api.session.close()
