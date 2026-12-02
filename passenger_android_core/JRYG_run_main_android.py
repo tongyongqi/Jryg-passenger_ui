@@ -19,6 +19,28 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 
+def has_verified_completed_order(instance):
+    """UI 与 API 都要求本场景同订单已完成且已支付的独立凭据。"""
+    order_no = getattr(instance, "completed_order_no", None)
+    if not order_no:
+        return False
+    use_ui = getattr(instance, "_driver_use_ui", lambda: True)()
+    if not use_ui:
+        evidence = getattr(instance, "_api_completion_evidence", None)
+        api = getattr(instance, "driver_api", None)
+        return bool(isinstance(evidence, dict) and api is not None
+                    and evidence == {"order_no": order_no, "order_status": 8, "pay_status": 1}
+                    and type(evidence["order_status"]) is int and type(evidence["pay_status"]) is int
+                    and api.order_no == order_no
+                    and getattr(instance, "_api_bound_order_no", None) == order_no
+                    and getattr(instance, "current_order_no", None) == order_no
+                    and order_no not in getattr(instance, "_completed_orders_before_run", set()))
+    driver = getattr(instance, "driver_ui", None)
+    return bool(driver is not None and driver.last_phase == "complete"
+                and order_no == driver.order_no and not driver.awaiting_new_order
+                and order_no not in driver.completed_before_run)
+
+
 class CompletedOrderGate:
     """批量子任务只接受一个已核验完成且已支付的订单，不把跳过或仅接单算成功。"""
 
@@ -38,11 +60,8 @@ class CompletedOrderGate:
         if outcome.excinfo is not None:
             return
         instance = item.instance
-        driver = getattr(instance, "driver_ui", None)
         order_no = getattr(instance, "completed_order_no", None)
-        if (not order_no or driver is None or driver.last_phase != "complete"
-                or order_no != driver.order_no or driver.awaiting_new_order
-                or order_no in driver.completed_before_run):
+        if not has_verified_completed_order(instance):
             outcome.force_exception(AssertionError("当前订单未通过完成且已支付核验，停止批量后续用例"))
             return
         self.completed_orders.append({"nodeid": item.nodeid, "order_no": order_no})
@@ -141,5 +160,5 @@ def run_batch(case_files, extra_args, *, run_case=None, report_dir=None, platfor
 
 
 def batch_order(case_files):
-    """双端使用同一批次顺序：包车两例在前，打表四例在后。"""
-    return case_files[4:] + case_files[:4]
+    """五场景批次顺序：包车两例在前，打表三例在后。"""
+    return case_files[3:] + case_files[:3]

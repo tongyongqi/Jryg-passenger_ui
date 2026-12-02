@@ -4,9 +4,9 @@
 """
 
 import re
+import time
 import xml.etree.ElementTree as ET
 
-from passenger_android_core.JRYG_android_passenger import AndroidPassengerBase
 from passenger_android_core.JRYG_android_ui import AndroidElement, normalized_tree
 from passenger_android_core import JRYG_android_ui_elements as E
 from passenger_android_core.JRYG_shared_payment import AlipayPaymentTapUncertainError, HKAndroidPaymentMixin
@@ -25,8 +25,31 @@ class AndroidPaymentMixin:
 
     def _android_select_postpaid_channel(self, tag, payment):
         """后付费用页选择指定渠道并确认，不适用于预付确认并呼叫。"""
-        self._click_text(E.BANKCARD_KEYWORDS if payment == "bankcard" else ["Alipay HK"])
-        self._click_text(["確認支付"])
+        texts = self._android_get_all_texts(self.client)
+        joined = "".join(texts)
+        non_empty = [t for t in texts if t.strip()]
+        logger.info(f"【{tag}】支付页文本数量={len(non_empty)}, 内容={non_empty[:10]}")
+        # 如果已经在 Alipay 支付页（沙箱 WebView），跳过渠道选择
+        # WebView 页面 uiautomator 能读到的文本很少
+        if len(non_empty) <= 6 and ("loading" in joined.lower()
+                or "simulation" in joined.lower() or "wallet" in joined.lower()
+                or "Pay Now" in joined):
+            logger.info(f"【{tag}】已在Alipay沙箱支付页，跳过渠道选择")
+            return
+        # 费用页支付方式可能在下方，向上滑动卡片露出支付选项
+        label = "Alipay HK" if payment == "alipay" else "信用卡或扣帳卡"
+        texts = self._android_get_all_texts(self.client)
+        if not any(label in t for t in texts):
+            logger.info(f"【{tag}】支付方式未显示，向上滑动卡片")
+            w, h = self.client.window_size()
+            self.client.swipe(w // 2, int(h * 0.65), w // 2, int(h * 0.30), 0.5)
+            time.sleep(2)
+        if payment == "bankcard":
+            self._click_text(E.BANKCARD_KEYWORDS)
+            time.sleep(2)
+        elif not any(text.strip() == "Alipay HK" for text in self._android_get_all_texts(self.client)):
+            raise RuntimeError("后付默认 Alipay HK 渠道未确认，禁止付款")
+        self._click_text(["確認支付", "确认支付"])
 
     def _android_cvv_field(self):
         """获取CVV输入框控件。"""
@@ -165,6 +188,8 @@ class AndroidPaymentMixin:
             raise RuntimeError("Android 支付页面存在弹窗，停止，不重复提交")
         texts = [node.get("label", "") for node in root.iter()
                  if node.get("visible") == "true" and node.tag != "XCUIElementTypeTextField" and node.get("label")]
+        if any(keyword in text for text in texts for keyword in E.PAYMENT_UNCONFIRMED_KEYWORDS):
+            raise RuntimeError("Android 付款记录或退款结果待核对，停止，不重复提交")
         failures = ("Payment Failed", "Incorrect OTP", "Authentication Failed",
                     "支付失敗", "支付失败", "驗證失敗", "验证失败")
         if any(re.search(r"\b(?:FAILED|FAILURE|UNSUCCESSFUL|CANCELLED)\b", text, re.I)
@@ -364,6 +389,3 @@ class AndroidPaymentMixin:
             return False
         return True
 
-
-class AndroidPaymentBase(AndroidPaymentMixin, AndroidPassengerBase):
-    """独立支付用例同样复用公共设备和乘客操作。"""

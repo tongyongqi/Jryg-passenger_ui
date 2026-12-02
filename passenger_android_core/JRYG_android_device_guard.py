@@ -68,38 +68,40 @@ def _adb_device_connected(udid):
 def is_screen_on(udid):
     """检测 Android 设备屏幕是否点亮。
 
-    通过 dumpsys power 读取 mScreenOn 值：
-    - mScreenOn=true → 屏幕点亮
-    - mScreenOn=false → 屏幕熄灭
+    依次尝试以下方式，任意一种成功即返回：
+    1. mScreenOn=true/false
+    2. mWakefulness=Awake/Asleep
+    3. mAwake=true/false
 
     设备未连接时不阻断测试，返回 True 让后续设备连接步骤报更准确的错误。
 
     :param udid: Android 设备 UDID
     :return: True 表示屏幕点亮或设备未连接，False 表示熄屏
     """
-    # 设备未连接时不阻断，让后续 ensure_device 报准确错误
     if not _adb_device_connected(udid):
-        LOG.warning("[熄屏检查] 设备 %s 未连接，跳过熄屏检测", udid)
         return True
     output = _adb_shell(udid, "dumpsys", "power", timeout=10)
+    # 方式1：mScreenOn=true/false
     for line in output.splitlines():
         line = line.strip()
         if "mScreenOn=" in line:
-            # 提取 mScreenOn=true 或 mScreenOn=false
             for part in line.split():
                 if part.startswith("mScreenOn="):
-                    value = part.split("=", 1)[1].strip()
-                    return value.lower() == "true"
-    # 降级方案：检查 mAwake
+                    return part.split("=", 1)[1].strip().lower() == "true"
+    # 方式2：mWakefulness=Awake/Asleep
+    for line in output.splitlines():
+        line = line.strip()
+        if "mWakefulness=" in line:
+            value = line.split("=", 1)[1].strip().lower()
+            return value == "awake"
+    # 方式3：mAwake=true/false
     for line in output.splitlines():
         line = line.strip()
         if "mAwake=" in line:
             for part in line.split():
                 if part.startswith("mAwake="):
-                    value = part.split("=", 1)[1].strip()
-                    return value.lower() == "true"
-    # 无法确定屏幕状态，假设已亮（不阻断测试）
-    LOG.warning("[熄屏检查] 无法从 dumpsys power 确定屏幕状态，假设已点亮")
+                    return part.split("=", 1)[1].strip().lower() == "true"
+    # 所有方式都未检测到，不假设，返回 True 并静默（不打日志避免刷屏）
     return True
 
 
@@ -148,7 +150,6 @@ def ensure_unlocked(udid, *, deadline=None):
     """
     # 设备未连接时不阻断，让后续 ensure_device 报准确错误
     if not _adb_device_connected(udid):
-        LOG.warning("[熄屏检查] 设备 %s 未连接，跳过熄屏检测", udid)
         return False
 
     if deadline is None:
@@ -156,6 +157,7 @@ def ensure_unlocked(udid, *, deadline=None):
     deadline = min(deadline, time.monotonic() + 30)
 
     if is_screen_on(udid):
+        # 屏幕已亮，无需唤醒，静默返回
         return False
 
     while time.monotonic() < deadline:
@@ -165,9 +167,7 @@ def ensure_unlocked(udid, *, deadline=None):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise
-            LOG.info(
-                "[熄屏检查] 唤醒未确认，剩余 %.0f 秒，等待后重试", remaining
-            )
+            time.sleep(2)
             time.sleep(min(2, max(0, deadline - time.monotonic())))
 
     raise DeviceUnlockError(
@@ -330,6 +330,53 @@ def _get_pid():
     """获取当前进程 PID。"""
     import os
     return os.getpid()
+
+
+def sleep_android_screen(udid):
+    """自动化结束后主动熄灭 Android 设备屏幕。
+
+    通过 ADB 发送 KEYCODE_POWER（26）使设备熄屏；屏幕已熄灭则不重复发送。
+    设备未连接时跳过，不抛异常。
+
+    :param udid: Android 设备 UDID
+    """
+    if not _adb_device_connected(udid):
+        LOG.warning("[熄屏] 设备 %s 未连接，跳过 Android 熄屏", udid)
+        return
+    if not is_screen_on(udid):
+        LOG.info("[熄屏] Android 设备已熄屏，无需重复熄屏")
+        return
+    try:
+        _adb_shell(udid, "input", "keyevent", "26", timeout=5)
+        time.sleep(1)
+        if not is_screen_on(udid):
+            LOG.info("[熄屏] Android 设备已熄屏")
+        else:
+            LOG.warning("[熄屏] 发送电源键后 Android 设备仍未熄屏")
+    except DeviceUnlockError as exc:
+        LOG.warning("[熄屏] Android 熄屏失败：%s", exc)
+    except Exception as exc:
+        LOG.warning("[熄屏] Android 熄屏异常：%s", exc)
+
+
+def sleep_mac_display():
+    """自动化结束后主动熄灭 Mac 电脑显示器。
+
+    先停止 caffeinate 防休眠进程，再通过 pmset displaysleepnow 立即熄灭显示器。
+    非 macOS 环境跳过。
+    """
+    if not _is_macos():
+        return
+    # 先停止防休眠进程，否则显示器不会被熄灭
+    mac_stop_prevent_sleep()
+    try:
+        subprocess.run(
+            ["/usr/bin/pmset", "displaysleepnow"],
+            capture_output=True, timeout=5,
+        )
+        LOG.info("[熄屏] Mac 显示器已熄灭")
+    except Exception as exc:
+        LOG.warning("[熄屏] Mac 熄屏失败：%s", exc)
 
 
 def ensure_mac_awake():

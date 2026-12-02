@@ -186,5 +186,8 @@ class AndroidUIBase:
     def _assert_passenger_foreground(self):
         """核对当前包名是配置的乘客App，否则停止以防误触司机或第三方App。"""
         package = self.order_settings["packages"]["passenger_hk"]
-        if self.client.driver.current_package != package:
-            raise RuntimeError("Android 乘客 App 不在前台，停止操作")
+        foreground = self.client.driver.current_package
+        if foreground != package:
+            raise RuntimeError(
+                f"Android 乘客 App 不在前台，当前包={foreground}，预期包={package}；"
+                "停止操作，不自动切回或点击其他 App")

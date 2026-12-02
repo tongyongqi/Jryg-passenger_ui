@@ -1,6 +1,6 @@
 """香港Android乘客UI共用支付：后付渠道选择、银行卡/OTP、Alipay HK及返回App。
 
-仅操作当前WDA设备，不登录司机接口、不提交司机账单。支付步骤提交不代表
+仅操作当前Android客户端，不登录司机接口、不提交司机账单。支付步骤提交不代表
 订单到账；调用方仍需核验订单支付状态。预付已打开支付页时不重复确认或返回首页。
 订单用例经_android_complete_payment委托_android_pay，包车预付通过submitted阶段复用；
 公共启动和地址设置不在支付模块内执行，避免付款阶段重新启动或重新下单。
@@ -80,6 +80,7 @@ class HKAndroidPaymentMixin:
 
         空白页、控件未出现/禁用、取树失败可继续等；点击响应异常只等待支付结果。
         90秒为加载与弹窗清理的共同预算，不重新下单、刷新页面或使用固定坐标。
+        沙箱环境可能自动支付成功（直接显示SUCCESS），此时跳过Pay Now点击。
         """
         deadline = time.monotonic() + wait_seconds
         next_log = time.monotonic()
@@ -93,6 +94,14 @@ class HKAndroidPaymentMixin:
                 raise TimeoutError(f"{tag}: 等待Alipay HK支付页超时（{wait_seconds}秒）：{exc}") from exc
             if time.monotonic() >= deadline:
                 break
+            # 沙箱环境可能自动支付成功，直接显示SUCCESS
+            try:
+                texts = self._android_get_all_texts(self.client)
+                if any(re.search(r"\bSUCCESS\b", t, re.IGNORECASE) for t in texts):
+                    logger.info(f"【{tag}】Alipay HK沙箱已自动支付成功（SUCCESS），跳过Pay Now点击")
+                    return
+            except Exception:
+                pass
             try:
                 if self._android_safari_click_by_text("Pay Now", 196, 460, allow_fallback=False):
                     return
@@ -177,74 +186,3 @@ class HKAndroidPaymentMixin:
             time.sleep(min(0.5, max(0, deadline - time.monotonic())))
         raise TimeoutError(f"{tag}: Safari页面未加载或弹窗未稳定消失，停止支付")
 
-    def _android_safari_click_by_text(self, text_kw, fallback_x, fallback_y, exact=False, allow_fallback=True):
-        """按实时XML中label和矩形定位点击，exact决定精确或包含匹配。
-
-        Pay Now被可见Safari弹窗遮挡时不点击；付款与好按钮调用禁止坐标兜底。
-        禁用兜底时False表示未发出付款点击，可继续定位；付款点击异常抛专用异常。
-        allow_fallback启用时可能点击给定坐标但仍返回False，不能据此判断已定位。
-        """
-        try:
-            src = self._android_get_source_xml()
-            if text_kw == "Pay Now" and any(
-                'name="SFDialogView"' in match.group(0) and 'visible="false"' not in match.group(0)
-                for match in re.finditer(r'<XCUIElementType\w+[^>]*>', src)
-            ):
-                return False
-            for match in re.finditer(r'<XCUIElementType\w+[^>]*>', src):
-                node = match.group(0)
-                label = re.search(r'label="([^"]*)"', node)
-                if not label:
-                    continue
-                if (label.group(1) != text_kw) if exact else (text_kw not in label.group(1)):
-                    continue
-                visible = re.search(r'visible="(\w+)"', node)
-                if visible and visible.group(1) != "true":
-                    continue
-                coordinates = [re.search(r'\b' + key + r'="(\d+)"', node)
-                               for key in ("x", "y", "width", "height")]
-                if not all(coordinates):
-                    continue
-                x, y, width, height = [int(value.group(1)) for value in coordinates]
-                if width <= 0 or height <= 0 or 'enabled="false"' in node:
-                    continue
-                try:
-                    self.client.click(x + width // 2, y + height // 2)
-                    logger.info(f"  >> Safari 坐标点击 '{text_kw}'")
-                    return True
-                except Exception as exc:
-                    logger.warning(f"  >> Safari 坐标点击 '{text_kw}' 点击异常: {exc}")
-                    if text_kw == "Pay Now":
-                        raise AlipayPaymentTapUncertainError("Pay Now点击已发出，禁止重复提交") from exc
-                    if not allow_fallback:
-                        return False
-        except AlipayPaymentTapUncertainError:
-            raise
-        except Exception as exc:
-            logger.warning(f"  >> Safari 坐标点击 '{text_kw}' 异常: {exc}")
-        if not allow_fallback:
-            return False
-        try:
-            self.client.click(fallback_x, fallback_y)
-        except Exception as exc:
-            logger.warning(f"  >> Safari 兜底坐标点击失败: {exc}")
-        return False
-
-    def _android_back_to_home(self, tag):
-        """复用原返回首页步骤，不修改司机状态或再次提交付款。"""
-        for _ in range(5):
-            texts = self._android_get_all_texts(self.client)
-            if any("想去哪裡" in t or "主頁" in t for t in texts):
-                logger.info(f"【{tag}】已返回首页")
-                return True
-            back_wda = self.client(xpath='//XCUIElementTypeImage[contains(@name,"navi_arrow_left")]')
-            if back_wda.exists:
-                back_wda.click()
-            else:
-                self.client.click(34, 82)
-            time.sleep(3)
-        logger.warning(f"【{tag}】未能返回首页（重试 5 次仍非首页）")
-        car = getattr(self, "CAR_TYPE", "passenger")
-        payment = getattr(self, "PAYMENT", "payment")
-        self._android_screenshot(f"JRYG_{car}_{payment}_back_home_fail.png")
-        return False

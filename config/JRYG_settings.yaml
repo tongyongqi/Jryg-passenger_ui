@@ -22,7 +22,10 @@ driver:
   # 留空复用乘客设备；双设备的UiAutomator2端口必须与乘客端不同。
   udid: ""
   system_port: 8202
-  mobile: "11000005"
+  mobile: "11018251"
+  code: "123456"
+  # 司机端流程模式：true=UI自动化（滑动/点击操作司机端App），false=API接口流转（纯HTTP调用）。
+  use_ui: false
   fare: "5"
   surcharge: "0"
   passenger_tail: ""
@@ -33,13 +36,30 @@ driver:
   non_target_passenger_tail: ""
   non_target_cash_collected: false
 
+# 港版测试环境司机端 API 域名（路径前缀 /driverApi/，需签名+Cookie token）。
+# app-client-test 是乘客端域名，driver-test 才是司机端域名。
+driver_api:
+  base_url: "http://driver-test.sunlightmobility.hk"
+  biz_type: 1
+  car_id: 0
+  location:
+    name: "蟹洞 Crab Cave"
+    poi_id: "B0J3H1S5SC"
+    latitude: "22.205219"
+    longitude: "114.265569"
+  destination:
+    name: "大潭郊野公園"
+    poi_id: "B073C04G5E"
+    latitude: "22.250970"
+    longitude: "114.214394"
+
 login:
   country_code: "852"
-  mobile: "11018258255"
-  # 香港测试环境的11位测试账号；未配置时仍按8位香港号码校验。
-  mobile_length: 11
-  # 当前App的tv_mine_name固定显示4个星号加末4位，不代表号码被截断。
-  account_mask_mode: "fixed_tail4"
+  mobile: "11001888"
+  # 香港测试环境的8位测试账号。
+  mobile_length: 8
+  # 8位号码使用长度保留掩码模式，tv_mine_name显示完整掩码。
+  account_mask_mode: "length_preserving"
   launch_timeout: 30
   timeout: 90
 
@@ -49,17 +69,20 @@ packages:
   passenger_hk_activity: "com.sunlightmobility.client.launcher.YGALoadingActivity"
 
 order_validation:
-  # 11000005司机在乘客接单页显示完整车牌TU7679，其中原生tv_car_number字段为U7679。
-  expected_driver_phone: "11000005"
-  expected_driver_car_number: "U7679"
+  # 11018251司机完整车牌JK3652：tv_car_area为J，tv_car_number为K3652。
+  # 乘客页司机名称为"A師傅"，与完整车牌双重核验，不能只比车牌后缀。
+  expected_driver_phone: "11018251"
+  expected_driver_car_number: "JK3652"
+  expected_driver_name: "A師傅"
   max_attempts: 5
   dispatch_timeout: 90
-  state_timeout: 30
+  state_timeout: 60
   completion_timeout: 90
   total_timeout: 900
-  start_names: ["北角(地鐵站)", "北角地鐵站"]
-  end_names: ["香港大學", "香港大学"]
-  end_details: ["香港特別行政區中西區薄扶林道", "香港特别行政区中西区薄扶林道"]
+  start_names: ["蟹洞 Crab Cave", "蟹洞"]
+  start_details: ["香港特別行政區南區Southern District"]
+  end_names: ["大潭郊野公園", "大潭郊野公园"]
+  end_details: ["香港特別行政區南區大潭水塘道"]
 
 # 港版测试环境 PolarDB（MySQL协议）连接配置。
 # order_info 表位于 jryg_realtime_order_dev 库，存储 type5/type16 实时订单。
@@ -68,7 +91,7 @@ database:
   host: "172.31.104.3"
   port: 3306
   user: "ygcx_test"
-  password: "gJtF645DEIx+RMd2"
+  password: ""
   charset: "utf8mb4"
   connect_timeout: 10
   read_timeout: 10
@@ -77,6 +100,24 @@ database:
   order_info_table: "order_info"
   # 预约订单库（type6预约前付费单，对比验证不走此库）
   booking_db: "jryg_booking_order_dev"
+
+# 港版 Redis 缓存连接配置（与本机 Tiny RDM 的"港版"连接一致）。
+# 地址/端口/密码与 Tiny RDM ~/Library/Preferences/TinyRDM/connections.yaml 中的
+# name: 港版 项保持一致；默认库 db8 与 Tiny RDM 的 last_db 一致。
+# 仅供 tools/clear_redis_cache.py 等缓存清理脚本使用，业务代码不直连 Redis。
+redis:
+  host: "172.31.104.4"
+  port: 6379
+  password: ""
+  db: 8
+  key_separator: ":"           # 与 Tiny RDM key_separator 一致，决定树形视图分层
+  connect_timeout: 10
+  socket_timeout: 10
+  # 缓存清理目标：dispatcher 命名空间下 driver 下的 agent 与 phone 两个子树。
+  # 树形路径 dispatcher -> driver -> agent|phone，对应 key 前缀如下。
+  clear_targets:
+    - "dispatcher:driver:agent*"
+    - "dispatcher:driver:phone*"
 
 # ==================== V1.6.0 网约车与预约业务配置 ====================
 v160:

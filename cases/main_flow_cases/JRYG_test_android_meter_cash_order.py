@@ -21,7 +21,7 @@ class TestMeterCashAndroid(AndroidOrderBase):
     android_scenario_name = "TestMeterCash"
 
     def test_order_flow(self):
-        """北角A1→香港大学，现金下单→司机收款，不提交线上支付。"""
+        """蟹洞→大潭郊野公園，现金下单→司机收款，不提交线上支付。"""
         self._run_order_flow()
 
 

@@ -1,14 +1,9 @@
-"""Android 独立业务基线加载，不依赖任何 Android 代码。"""
+"""五场景公共配置副本与场景列表，不执行设备动作。"""
 
 from copy import deepcopy
-import importlib.util
 import os
-from pathlib import Path
-import sys
 
-import yaml
-
-from .JRYG_config import BASE_DIR, SETTINGS as ANDROID_SETTINGS
+from .JRYG_config import SETTINGS as ANDROID_SETTINGS
 
 
 def shared_settings():

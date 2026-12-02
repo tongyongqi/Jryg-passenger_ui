@@ -84,6 +84,10 @@ ALIPAY_CONFIRM_BUTTONS = ["確認支付", "確認付款", "立即支付", "確�
 
 # ==================== 下单结果判断 ====================
 ORDER_SUCCESS_KEYWORDS = ["正在為您呼叫車輛", "取消訂單", "附近車輛較少", "司機"]
+PAYMENT_UNCONFIRMED_KEYWORDS = ("未能查閱到付款記錄", "未能查阅到付款记录", "原路退回", "原路退款")
+ORDER_FINISHED_LABELS = ("包車價的士行程結束", "打錶的士行程結束", "包车价的士行程结束", "打表的士行程结束")
+ORDER_CANCELLED_KEYWORDS = ("呼叫超時", "呼叫超时", "已自動取消訂單", "已自动取消订单",
+                            "訂單已取消", "订单已取消", "訂單已超時", "订单已超时")
 ORDER_FAIL_KEYWORDS = ["未能查閱到付款記錄", "支付失敗", "支付失败",
                        "訂單已取消", "订单已取消",
                        "訂單已超時", "订单已超时",
@@ -98,8 +102,8 @@ COUPON_FALLBACK_COORD = (0.85, 0.8)
 COUPON_TARGET_TEXTS = ["100元优惠卷", "100元优惠券", "100", "100元"]
 
 # ==================== 测试数据 ====================
-DEFAULT_START_ADDRESS = "北角地铁站"
-DEFAULT_END_ADDRESS = "香港大学"
+DEFAULT_START_ADDRESS = "蟹洞"
+DEFAULT_END_ADDRESS = "大潭郊野公園"
 NORTH_POINT_SEARCH_TEXT = "北角"
 NORTH_POINT_STATION_NAMES = ("北角(地鐵站)", "北角地鐵站", "北角地铁站")
 NORTH_POINT_DISTRICT = "香港特別行政區東區Eastern District"

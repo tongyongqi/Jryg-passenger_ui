@@ -6,9 +6,8 @@ import warnings
 from decimal import Decimal
 import xml.etree.ElementTree as ET
 
-from .JRYG_android_base import AndroidUIBase
 from .JRYG_android_login import AndroidLoginMixin
-from .JRYG_driver_ui import center, rect, visible_nodes
+from .JRYG_driver_ui import rect, visible_nodes
 from . import JRYG_android_ui_elements as E
 from .JRYG_android_ui_base import AndroidBase
 from .JRYG_logger import logger
@@ -27,6 +26,220 @@ class AndroidPassengerMixin(AndroidLoginMixin):
         if root.get("bundleId") != E.PASSENGER_BUNDLE_ID:
             raise AssertionError("Android 页面树不是乘客App，停止操作")
         return root
+
+    @staticmethod
+    def _charter_order_notice_button(root):
+        """仅识别同一弹窗内的包车路线须知及唯一确认按钮。"""
+        nodes = list(visible_nodes(root))
+        prefix = E.PASSENGER_BUNDLE_ID + ":id/"
+        titles = [node for node in nodes if node.get("resource-id") == prefix + "title"
+                  and node.get("label", "").strip() in ("溫馨提示", "温馨提示")]
+        if not titles:
+            return None
+        parents = {child: parent for parent in root.iter() for child in parent}
+        contents = [node for node in nodes if node.get("resource-id") == prefix + "content"]
+        buttons = [node for node in nodes if node.get("resource-id") == prefix + "positive_btn"]
+        if len(titles) != 1 or len(contents) != 1 or len(buttons) != 1:
+            raise RuntimeError("接单提示弹窗控件缺失或不唯一，停止，不盲点确认")
+        title, content, button = titles[0], contents[0], buttons[0]
+        detail = content.get("label", "")
+        fragments = ("隧道費等額外收費", "指定路線行駛", "中途落車")
+        if (parents.get(title) is None or parents.get(title) is not parents.get(content)
+                or parents.get(title) is not parents.get(button)
+                or not all(fragment in detail for fragment in fragments)
+                or button.get("label", "").strip() != "我知道了"
+                or button.get("enabled") != "true"):
+            raise RuntimeError("接单后存在非预期提示，停止，不盲点确认")
+        return button
+
+    def _android_dismiss_charter_order_notice(self, tag):
+        """单次关闭已识别的用车须知，回读确认消失，不提交呼叫或支付。"""
+        button = self._charter_order_notice_button(self._passenger_root())
+        if button is None:
+            return False
+        if getattr(self, "_android_charter_notice_acknowledged", False):
+            raise RuntimeError("包车用车须知已确认过但仍遮挡，停止，不重复点击")
+        candidates = self.client(resourceId=button.get("resource-id"), text="我知道了").find_elements()
+        if len(candidates) != 1:
+            raise RuntimeError("包车用车须知确认按钮不唯一，停止")
+        bounds = candidates[0].bounds
+        if tuple(float(getattr(bounds, key)) for key in ("x", "y", "width", "height")) != rect(button):
+            raise RuntimeError("包车用车须知按钮位置已变化，禁止点击旧控件")
+        current = self._charter_order_notice_button(self._passenger_root())
+        if current is None or rect(current) != rect(button):
+            raise RuntimeError("包车用车须知已变化，禁止点击旧控件")
+        self._assert_passenger_foreground()
+        self._android_charter_notice_acknowledged = True
+        candidates[0].click()
+        self._wait(lambda: self._charter_order_notice_button(self._passenger_root()) is None,
+                   "包车用车须知单次确认后未消失，停止，不重复点击", timeout=10)
+        logger.info("【%s】已单次关闭包车用车须知，继续司机身份核验", tag)
+        return True
+
+    @staticmethod
+    def _is_passenger_home(root):
+        ids = {node.get("resource-id", "").split("/")[-1] for node in visible_nodes(root)}
+        return "tv_start_address" in ids and bool(ids.intersection(("tv_destination", "rl_destination_layout")))
+
+    @staticmethod
+    def _home_single_order_card(root, expected_names):
+        """同一卡片内的数量和目的地是两段文案，不是两个订单入口。"""
+        if not AndroidPassengerMixin._is_passenger_home(root):
+            return None
+        nodes = list(visible_nodes(root))
+        prefix = E.PASSENGER_BUNDLE_ID + ":id/"
+        cards = [node for node in nodes if node.get("resource-id") == prefix + "rl_order_layout"]
+        tips = [node for node in nodes if node.get("resource-id") == prefix + "tv_tip_text"]
+        destinations = [node for node in nodes if node.get("resource-id") == prefix + "tv_tip_text_tip"]
+        if not cards and not tips and not destinations:
+            return None
+        if len(cards) != 1 or len(tips) != 1 or len(destinations) != 1:
+            raise RuntimeError("首页进行中订单卡片缺失或不唯一，停止，不按页面文字数量猜测")
+        card, tip, destination = cards[0], tips[0], destinations[0]
+        parents = {child: parent for parent in root.iter() for child in parent}
+        count = re.fullmatch(r"您有\s*(\d+)\s*[筆笔][訂订][單单][進进]行中", tip.get("label", "").strip())
+        if (parents.get(tip) is not card or parents.get(destination) is not card
+                or count is None or int(count.group(1)) != 1
+                or card.get("enabled") != "true" or card.get("clickable") != "true"):
+            raise RuntimeError("首页订单卡片非唯一单笔或不可操作，停止，不盲选订单")
+        label = destination.get("label", "").strip()
+        if not label.startswith("去往") or not any(label[2:].strip() == name for name in expected_names):
+            raise RuntimeError("首页进行中订单目的地与本场景不一致，停止，不打开其他订单")
+        return card
+
+    def _android_open_home_order_card(self, tag):
+        expected = (self.order_settings.get("order_validation") or {}).get("end_names") or [E.DEFAULT_END_ADDRESS]
+        card = self._home_single_order_card(self._passenger_root(), expected)
+        if card is None:
+            return False
+        if getattr(self, "_android_home_order_entry_opened", False):
+            raise RuntimeError("首页订单卡片已点击过但详情未确认，停止，不重复点击")
+        candidates = self.client(resourceId=card.get("resource-id")).find_elements()
+        if len(candidates) != 1:
+            raise RuntimeError("首页订单原生卡片不唯一，停止")
+        bounds = candidates[0].bounds
+        if tuple(float(getattr(bounds, key)) for key in ("x", "y", "width", "height")) != rect(card):
+            raise RuntimeError("首页订单卡片位置变化，禁止点击旧控件")
+        current = self._home_single_order_card(self._passenger_root(), expected)
+        if current is None or rect(current) != rect(card):
+            raise RuntimeError("首页订单卡片已变化，禁止点击旧控件")
+        self._assert_passenger_foreground()
+        self._android_home_order_entry_opened = True
+        candidates[0].click()
+        self._wait(lambda: not self._is_passenger_home(self._passenger_root()),
+                   "首页订单卡片单次点击后未进入详情，停止，不重复点击", timeout=10)
+        logger.info("【%s】首页单笔进行中订单卡片已单次打开，继续核验同单司机身份", tag)
+        return True
+
+    @staticmethod
+    def _postpaid_bill_amount(root, order_no):
+        """乘客同单原生费用与确认支付金额必须唯一、有效且一致。"""
+        prefix = E.PASSENGER_BUNDLE_ID + ":id/"
+        nodes = list(visible_nodes(root))
+        fields = {}
+        for name in ("tv_order_no", "tv_status_name", "tv_fee", "tv_pay"):
+            matches = [node for node in nodes if node.get("resource-id") == prefix + name]
+            if len(matches) != 1:
+                raise RuntimeError("乘客同单费用页控件缺失或不唯一，禁止付款")
+            fields[name] = matches[0]
+        orders = re.findall(r"\b[A-Z0-9]{12}\b", fields["tv_order_no"].get("label", ""))
+        if not order_no or orders != [order_no]:
+            raise RuntimeError("乘客待支付详情订单号与绑定订单不一致，禁止付款")
+        if (fields["tv_status_name"].get("label", "").strip() not in E.ORDER_FINISHED_LABELS
+                or fields["tv_pay"].get("enabled") != "true"):
+            raise RuntimeError("乘客订单未确认行程结束或支付按钮不可用，禁止付款")
+        fee = re.fullmatch(r"\s*([0-9]+(?:\.[0-9]+)?)\s*HKD\s*", fields["tv_fee"].get("label", ""))
+        pay = re.fullmatch(r"(?:確認支付|确认支付)\s*([0-9]+(?:\.[0-9]+)?)\s*HKD",
+                           fields["tv_pay"].get("label", "").strip())
+        if fee is None or pay is None or Decimal(fee[1]) <= 0 or Decimal(fee[1]) != Decimal(pay[1]):
+            raise RuntimeError("乘客真实账单金额无效或与确认支付金额不一致，禁止付款")
+        return Decimal(fee[1])
+
+    @staticmethod
+    def _is_passenger_history(root):
+        nodes = list(visible_nodes(root))
+        prefix = E.PASSENGER_BUNDLE_ID + ":id/"
+        return (sum(node.get("resource-id") == prefix + "toolbar_layout"
+                    and node.get("label") == "我的行程" for node in nodes) == 1
+                and sum(node.get("resource-id") == prefix + "recycler_view" for node in nodes) == 1)
+
+    @staticmethod
+    def _passenger_unpaid_history_card(root, end_names):
+        if not AndroidPassengerMixin._is_passenger_history(root):
+            raise RuntimeError("当前不是乘客我的行程列表，停止")
+        prefix = E.PASSENGER_BUNDLE_ID + ":id/"
+        nodes = list(visible_nodes(root))
+        groups = [node.get("label") for node in nodes if node.get("resource-id") == prefix + "tv_item_group"]
+        if groups[:2] != ["待支付訂單", "已完成訂單"]:
+            raise RuntimeError("待支付订单分组未完整显示，禁止盲选列表首单")
+        cards = [node for node in nodes if node.get("resource-id") == prefix + "rl_order_item_layout"
+                 and any(child.get("resource-id") == prefix + "tv_type_order"
+                         and child.get("label") == "待支付" for child in visible_nodes(node))]
+        if len(cards) != 1:
+            raise RuntimeError("待支付订单卡片缺失或不唯一，禁止选择其他订单")
+        card = cards[0]
+        destinations = [child.get("label", "").strip() for child in visible_nodes(card)
+                        if child.get("resource-id") == prefix + "tv_guide_city"]
+        if len(destinations) != 1 or destinations[0] not in end_names or card.get("enabled") != "true":
+            raise RuntimeError("待支付订单目的地不匹配或卡片不可用，停止")
+        return card
+
+    def _android_postpaid_click_once(self, key, select):
+        root = self._passenger_root()
+        node = select(root)
+        native = self._login_native(root, node)
+        current = select(self._passenger_root())
+        if (rect(current) != rect(node) or ET.tostring(current) != ET.tostring(node)
+                or tuple(float(native.rect[name]) for name in ("x", "y", "width", "height")) != rect(node)):
+            raise RuntimeError("后付导航页面已变化，禁止点击旧控件")
+        started = set(getattr(self, "_postpaid_navigation_started", set()))
+        if key in started:
+            raise RuntimeError("后付入口已经点击，停止，不重复点击")
+        started.add(key)
+        self._postpaid_navigation_started = started
+        self._assert_passenger_foreground()
+        native.click()
+
+    def _android_open_current_unpaid_order(self, tag):
+        """从我的行程恢复唯一待支付卡片，详情按绑定订单号核验后才允许付款。"""
+        order_no = getattr(self, "current_order_no", None)
+        if not order_no:
+            raise RuntimeError("后付缺少绑定订单号，停止")
+        prefix = E.PASSENGER_BUNDLE_ID + ":id/"
+
+        def unique(root, *, resource=None, label=None):
+            nodes = [node for node in visible_nodes(root)
+                     if (resource is None or node.get("resource-id") == prefix + resource)
+                     and (label is None or node.get("label") == label)]
+            if len(nodes) != 1 or nodes[0].get("enabled") != "true":
+                raise RuntimeError("后付导航控件缺失或不唯一，停止")
+            return nodes[0]
+
+        root = self._passenger_root()
+        if any(node.get("resource-id") == prefix + "tv_pay" for node in visible_nodes(root)):
+            self._postpaid_bill_amount(root, order_no)
+            return
+        mine = lambda tree: any(node.get("label") == "我的行程" for node in visible_nodes(tree))
+        if not self._is_passenger_home(root) and not mine(root):
+            self._android_postpaid_click_once("back", lambda tree: unique(tree, resource="iv_arrow_back"))
+            self._wait(lambda: self._is_passenger_home(self._passenger_root()) or mine(self._passenger_root()),
+                       "行程结束单次返回后未出现首页或我的行程入口", timeout=10)
+            root = self._passenger_root()
+        if self._is_passenger_home(root):
+            self._android_postpaid_click_once("mine", lambda tree: unique(tree, label="我的"))
+            self._wait(lambda: mine(self._passenger_root()), "单次打开我的后未出现我的行程入口", timeout=10)
+            root = self._passenger_root()
+        if not self._is_passenger_history(root):
+            self._android_postpaid_click_once("history", lambda tree: unique(tree, label="我的行程"))
+            self._wait(lambda: self._is_passenger_history(self._passenger_root()),
+                       "单次打开我的行程后未确认列表", timeout=10)
+        end_names = (self.order_settings.get("order_validation") or {}).get("end_names") or [E.DEFAULT_END_ADDRESS]
+        self._android_postpaid_click_once("unpaid", lambda tree: self._passenger_unpaid_history_card(tree, end_names))
+        self._wait(lambda: any(node.get("resource-id") == prefix + "tv_pay"
+                              for node in visible_nodes(self._passenger_root())),
+                   "待支付卡片单次打开后未出现费用页，不重复点击", timeout=15)
+        self._postpaid_bill_amount(self._passenger_root(), order_no)
+        logger.info("【%s】我的行程已恢复绑定订单 %s 的待支付费用页", tag, order_no)
 
     @staticmethod
     def _native_address_result(root, expected_names, north_point=False, expected_details=()):
@@ -98,21 +311,25 @@ class AndroidPassengerMixin(AndroidLoginMixin):
     def _search_address_ready(self, entry_ids, keywords, address, expected_names):
         """回读搜索词并唯一选址；北角必须匹配东区站点内A1出口，不模糊降级。"""
         self._assert_passenger_foreground()
-        north_point = bool({"tv_start_address", "reservation_origin"}.intersection(entry_ids)) and address.strip() in (
-            *E.NORTH_POINT_STATION_NAMES, E.NORTH_POINT_SEARCH_TEXT)
+        is_start = bool({"tv_start_address", "reservation_origin"}.intersection(entry_ids))
+        north_point = is_start and address.strip() in (*E.NORTH_POINT_STATION_NAMES, E.NORTH_POINT_SEARCH_TEXT)
         for name in entry_ids:
-            entry = self.client(resourceId=E.PASSENGER_BUNDLE_ID + ":id/" + name)
-            if entry.exists:
-                entry.click()
+            entries = self.client(resourceId=E.PASSENGER_BUNDLE_ID + ":id/" + name).find_elements()
+            if len(entries) > 1:
+                raise AssertionError("Android 地址入口不唯一，禁止选址")
+            if entries:
+                entries[0].click()
                 break
         else:
-            if north_point:
+            if is_start:
                 raise AssertionError("Android 起点入口未唯一定位，禁止误改落车点")
             self._click_text(keywords)
         field = self._wait(lambda: self.client(resourceId=E.PASSENGER_BUNDLE_ID + ":id/et_search").find_elements(),
                            "Android 地址搜索框未出现")
         if len(field) != 1:
             raise RuntimeError("Android 地址搜索框不唯一")
+        if is_start:
+            self._assert_origin_search_mode(self._passenger_root())
         search_text = E.NORTH_POINT_SEARCH_TEXT if north_point else address
         self._login_replace_text(field[0].native, search_text)
         self._check_address_query(self._passenger_root(), search_text)
@@ -122,8 +339,13 @@ class AndroidPassengerMixin(AndroidLoginMixin):
             """选择地址搜索结果。"""
             root = self._passenger_root()
             self._check_address_query(root, search_text)
-            details = self.order_settings["order_validation"].get("end_details", ()) if (
-                not north_point and address == E.DEFAULT_END_ADDRESS) else ()
+            details = ()
+            if not north_point:
+                limits = self.order_settings["order_validation"]
+                if is_start and address == E.DEFAULT_START_ADDRESS:
+                    details = limits.get("start_details", ())
+                elif not is_start and address == E.DEFAULT_END_ADDRESS:
+                    details = limits.get("end_details", ())
             return self._native_address_result(root, expected_names, north_point, details)
 
         logger.info("Android等待唯一地址结果：%s，北角A1校验=%s", address, north_point)
@@ -131,12 +353,52 @@ class AndroidPassengerMixin(AndroidLoginMixin):
         result = select_result()
         if result is None:
             raise AssertionError("Android 地址结果已变化，禁止点击旧坐标")
-        logger.info("Android地址及出口已确认，单次选择：%s", result.get("label", "").strip())
-        self.client.click(*center(result))
-        self._wait(lambda: not self.client(resourceId=E.PASSENGER_BUNDLE_ID + ":id/et_search").exists,
+        raw_label = result.get("label", "")
+        if not raw_label.strip():
+            raise AssertionError("Android 地址结果缺少有效文字，禁止选址")
+        query = {"text": raw_label}
+        resource_id = result.get("resource-id", "")
+        if resource_id:
+            query["resourceId"] = resource_id
+        candidates = self.client(**query).find_elements()
+        matching = []
+        for candidate in candidates:
+            bounds = candidate.bounds
+            if tuple(float(getattr(bounds, key)) for key in ("x", "y", "width", "height")) == rect(result):
+                matching.append(candidate)
+        if len(matching) != 1:
+            raise AssertionError("Android 目标地址行的原生控件缺失、位置变化或不唯一，禁止点击")
+        current = select_result()
+        if (current is None or current.get("resource-id", "") != resource_id
+                or current.get("label", "") != raw_label or rect(current) != rect(result)):
+            raise AssertionError("Android 地址详情或位置已变化，禁止点击旧结果")
+        logger.info("Android地址及出口候选已确认，单次点击原生控件：%s", raw_label.strip())
+        self._assert_passenger_foreground()
+        matching[0].click()
+        self._wait(self._address_search_closed,
                    "Android 选址后未离开搜索页，停止下单", timeout=10)
         self._assert_passenger_foreground()
-        logger.info("Android已离开搜索页，选址完成：%s", address)
+        if is_start:
+            self._wait_selected_origin(expected_names, north_point)
+        logger.info("Android地址选择已返回；%s：%s", "实际起点已核验" if is_start else "终点待路线核验", address)
+
+    def _address_search_closed(self):
+        """仅在乘客 App 前台确认搜索页关闭，其他 App 的控件缺失不算选址成功。"""
+        self._assert_passenger_foreground()
+        closed = not self.client(resourceId=E.PASSENGER_BUNDLE_ID + ":id/et_search").exists
+        self._assert_passenger_foreground()
+        return closed
+
+    @staticmethod
+    def _assert_origin_search_mode(root):
+        fields = [node for node in visible_nodes(root)
+                  if node.get("resource-id") == E.PASSENGER_BUNDLE_ID + ":id/et_search"]
+        hints = [node.get("placeholderValue", "").strip() for node in fields]
+        accepted = (E.NORTH_POINT_START_PLACEHOLDER, "您从哪里出发",
+                    "請輸入您的出發點", "请输入您的出发点")
+        if len(fields) != 1 or hints[0] not in accepted or fields[0].get("enabled") != "true":
+            raise AssertionError(f"Android 当前搜索框未确认是起点模式，实际提示={hints}，禁止误改终点")
+        logger.info("Android起点搜索模式已确认：%s", hints[0])
 
     @staticmethod
     def _check_address_query(root, expected):
@@ -146,21 +408,53 @@ class AndroidPassengerMixin(AndroidLoginMixin):
         if len(fields) != 1 or fields[0].get("value") != expected:
             raise AssertionError("Android 搜索词回读不一致或输入框已变化，禁止选址")
 
+    @staticmethod
+    def _address_matches(actual, names, north_point=False):
+        def normalize(value):
+            return re.sub(r"\s+", "", value).translate(str.maketrans(
+                {"铁": "鐵", "学": "學", "园": "園", "（": "(", "）": ")"}))
+        accepted = [f"{name} {E.NORTH_POINT_EXIT}" for name in names] if north_point else names
+        return normalize(actual) in {normalize(name) for name in accepted}
+
+    def _wait_selected_origin(self, expected_names, north_point=False):
+        actual = []
+        def selected():
+            nonlocal actual
+            root = self._passenger_root()
+            actual = [node.get("label", "").strip() for node in visible_nodes(root)
+                      if node.get("resource-id", "").split("/")[-1] in ("tv_start_address", "reservation_origin")]
+            return len(actual) == 1 and self._address_matches(actual[0], expected_names, north_point)
+        try:
+            self._wait(selected, "Android 实际起点未更新为目标地址", timeout=10)
+        except TimeoutError as exc:
+            self._android_screenshot("JRYG_android_start_not_applied.png")
+            raise AssertionError(f"Android 起点选择未生效，实际起点={actual}，停止设置终点及下单") from exc
+        logger.info("Android首页实际起点已确认：%s", actual[0])
+
     def _android_configure_addresses(self, tag, start, end):
         """按起点→终点设置路线，使用默认/预约地名别名并等待确认呼叫页。"""
+        self._android_call_route_key = None
+        self._android_retry_estimate_quote = None
         limits = self.order_settings["order_validation"]
         booking_names = {"铜锣湾": ["銅鑼灣", "铜锣湾"], E.BOOKING_START_ADDRESS: ["銅鑼灣(地鐵站)", "銅鑼灣地鐵站", "铜锣湾地铁站"]}
         start_names = limits["start_names"] if start == E.DEFAULT_START_ADDRESS else booking_names.get(start, [start])
         end_names = limits["end_names"] if end == E.DEFAULT_END_ADDRESS else [end]
         self._search_address(["tv_start_address"], ["起點", "您從哪"], start, start_names)
         self._search_address(["tv_destination", "rl_destination_layout"], ["想要去哪", "想去哪"], end, end_names)
-        self._wait(lambda: self.client(textContains="確認呼叫").exists, "Android 路线页未就绪")
+        def route_ready():
+            root = self._passenger_root()
+            labels = [node.get("label", "") for node in visible_nodes(root)]
+            if any(keyword in label for label in labels for keyword in ("此城市暫無服務", "此城市暂无服务")):
+                raise AssertionError("Android 当前路线所在城市无服务，禁止确认呼叫")
+            return self.client(textContains="確認呼叫").exists
+        self._wait(route_ready, "Android 路线页未就绪")
+        self._android_call_route_key = None
         route = self._android_estimate_route_identity(self._passenger_root())
-        accepted = set(start_names) | {f"{name} {E.NORTH_POINT_EXIT}" for name in start_names}
-        if route is not None and route[0] in accepted and route[1] in end_names:
-            self._android_call_route_key = route
-        elif route is not None:
+        north_point = start.strip() in (*E.NORTH_POINT_STATION_NAMES, E.NORTH_POINT_SEARCH_TEXT)
+        if (route is None or not self._address_matches(route[0], start_names, north_point)
+                or not self._address_matches(route[1], end_names)):
             raise AssertionError(f"Android 路线实际起终点不一致或无法唯一识别：{route}，未确认呼叫")
+        self._android_call_route_key = route
         self._android_retry_estimate_quote = None
 
     def _android_estimate_route_identity(self, root):
@@ -187,7 +481,7 @@ class AndroidPassengerMixin(AndroidLoginMixin):
         map_bottom = min(rect(node)[1] for node in cars) / height
         if not 0.2 < map_bottom < 0.9:
             return None
-        from .JRYG_android_route_ocr import current_map_route
+        from .JRYG_route_ocr import current_map_route
         route = current_map_route(self.client, map_bottom)
         logger.info("Android实时地图OCR路线核验：%s", route)
         return route
@@ -340,6 +634,3 @@ class AndroidPassengerMixin(AndroidLoginMixin):
             time.sleep(2)
         raise TimeoutError("Android 乘客未返回首页")
 
-
-class AndroidPassengerBase(AndroidPassengerMixin, AndroidUIBase):
-    """独立乘客用例复用同一套平台操作，无需声明订单支付场景。"""

@@ -15,10 +15,11 @@ if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
 from passenger_android_core.JRYG_dir_init import init_all_dirs
-from passenger_android_core.JRYG_config import REPORT_DIR
+from passenger_android_core.JRYG_config import REPORT_DIR, SETTINGS
 from passenger_android_core import JRYG_shared
 from passenger_android_core.JRYG_scenarios import scenario_nodes
 from passenger_android_core.JRYG_run_main_android import CompletedOrderGate, batch_order, run_batch
+from passenger_android_core.JRYG_android_device_guard import sleep_android_screen, sleep_mac_display
 
 
 def run_case(nodeid, extra_args):
@@ -53,9 +54,40 @@ def run_tests(argv=None):
         return interrupted_code if interrupted_code is not None else exit_code
     except KeyboardInterrupt:
         return interrupted_code if interrupted_code is not None else 130
+    except BaseException:
+        raise
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
+        # _sleep_screens_after_run(argv)  # 已注释：失败/结束后熄屏逻辑暂不启用
+
+
+def _sleep_screens_after_run(argv=None):
+    """自动化结束后（含报错/中断）主动熄灭 Android 设备和 Mac 电脑屏幕。
+
+    批量模式中的子进程（--batch-result）跳过熄屏，避免用例间反复熄屏；
+    仅批量父进程或单例模式结束时执行熄屏。
+
+    # 已注释：以下熄屏逻辑暂不启用
+    argv = list(argv or [])
+    # 子进程由批量父进程通过 --batch-result 启动，不在此处熄屏
+    if any(arg == "--batch-result" or arg.startswith("--batch-result=") for arg in argv):
+        return
+    # 仅收集模式不操作设备，不熄屏
+    if any(arg in ("--collect-only", "--co", "--help", "-h") for arg in argv):
+        return
+    try:
+        udid = SETTINGS.get("device", {}).get("udid")
+        if udid:
+            sleep_android_screen(udid)
+    except Exception as exc:
+        print(f"[熄屏] Android 熄屏失败：{exc}", flush=True)
+    try:
+        sleep_mac_display()
+    except Exception as exc:
+        print(f"[熄屏] Mac 熄屏失败：{exc}", flush=True)
+    """
+    pass
 
 
 def _run_tests(argv=None):
@@ -72,15 +104,12 @@ def _run_tests(argv=None):
     if options.batch_result and not options.case:
         print("[错误] 批量完成凭据只能由独立场景输出。")
         return 2
-    nodes = scenario_nodes(include_optional=True) if options.case else scenario_nodes()
+    nodes = scenario_nodes(case=options.case)
     if options.case:
-        matches = [node for node in nodes if options.case in (
-            node, node.split("::")[1], node.split("::")[0],
-            Path(node.split("::")[0]).name, "cases/" + Path(node.split("::")[0]).name)]
-        if not matches:
+        if not nodes:
             print("[错误] --case必须指定安卓独立场景文件、类名或完整节点。")
             return 2
-        selected = matches
+        selected = nodes
     else:
         selected = batch_order(nodes) if options.batch else nodes
     read_only = any(arg in ("--collect-only", "--co", "--help", "-h") for arg in extra_args)

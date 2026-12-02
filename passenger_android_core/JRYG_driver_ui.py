@@ -14,15 +14,12 @@ wait_completed：付款后核对本次订单，旧页未支付则返回首页并
 
 import argparse
 from decimal import Decimal, InvalidOperation
-import logging
 import os
 from pathlib import Path
 import re
-import sys
 import time
 import xml.etree.ElementTree as ET
 
-import wda
 from .JRYG_logger import get_logger
 
 
@@ -193,7 +190,10 @@ def center(node):
 
 
 def slider_points(root, target):
-    """最多向上查找三层滑块容器，终点为轨道右侧内缘；无滑块返回None。"""
+    """最多向上查找三层滑块容器，终点为轨道右侧内缘；无滑块返回None。
+
+    兼容 iOS（XCUIElementTypeImage）和 Android（ImageView）两种标签。
+    """
     parents = {child: parent for parent in root.iter() for child in parent}
     target_y = center(target)[1]
     container = parents.get(target)
@@ -201,8 +201,8 @@ def slider_points(root, target):
         if container is None:
             break
         thumbs = [node for node in visible_nodes(container)
-                  if node.tag == "XCUIElementTypeImage"
-                  and node.get("name", "").startswith("ca_icon_order_detail_hdjt")
+                  if node.tag in ("XCUIElementTypeImage", "ImageView", "android.widget.ImageView")
+                  and node.get("name", node.get("resource-id", "")).startswith("ca_icon_order_detail_hdjt")
                   and abs(center(node)[1] - target_y) < 40]
         if thumbs:
             thumb = thumbs[0]
@@ -228,8 +228,7 @@ class DriverUIFlow:
         """创建平台UI客户端和截止时间状态，不在构造时登录或推进订单。"""
         self.args = args
         if client is None:
-            wda.HTTP_TIMEOUT = min(20, args.step_timeout)
-            client = wda.Client(args.wda_url)
+            raise RuntimeError("司机流程必须使用五场景创建的Android客户端，不再支持WDA独立入口")
         self.client = client
         self.accept_labels = tuple(args.accept_label or ACCEPT_LABELS)
         self.last_phase = None
@@ -568,6 +567,32 @@ class DriverUIFlow:
         if phase == "offline":
             self.act(root, ACTION_LABELS["offline"])
             root, phase = self.wait_for({"online", "offer"})
+        # 如果首页显示"訂單進行中"卡片，点击进入行程详情
+        if phase == "online":
+            texts = {node_text(node) for node in visible_nodes(root)}
+            if "訂單進行中" in texts or "订单进行中" in texts or "服务中" in texts or "服務中" in texts:
+                LOG.info("司机端首页检测到进行中订单卡片，点击进入行程详情")
+                labels = ("訂單進行中", "订单进行中", "服务中", "服務中")
+                self.act(root, labels)
+                root, phase = self.wait_for_entry_page()
+                # 如果进入后发现是已完成/已取消订单，返回首页继续听单
+                if phase in ("complete", "cancelled"):
+                    LOG.info("司机端检测到%s订单详情页，返回首页继续听单", PHASE_NAMES.get(phase, phase))
+                    previous_order = read_order_no(root)
+                    if previous_order:
+                        self.completed_before_run.add(previous_order)
+                    labels2 = ("返回首頁", "返回", "ca_icon_back_black", "ca icon back black")
+                    if find_label(root, labels2) is not None:
+                        self.act(root, labels2)
+                    else:
+                        self.client.back()
+                    root, phase = self.wait_for_entry_page()
+        # 如果在接单后的行程阶段，说明已有进行中订单，直接返回让上层处理
+        if phase in ("departure", "pickup", "onboard", "tail", "destination", "bill"):
+            LOG.info("司机端检测到行程阶段：%s，已有进行中订单", PHASE_NAMES.get(phase, phase))
+            self.last_phase = phase
+            self.awaiting_new_order = False
+            return True
         if phase not in ("online", "offer"):
             self.last_phase = phase
             self.snapshot("driver_not_available_for_new_order")
@@ -617,10 +642,11 @@ class DriverUIFlow:
             if phase == self.args.stop_after:
                 return
             if self.args.stop_after == "accepted":
-                if phase in ("departure", "pickup"):
+                # 接单后的所有行程阶段都视为"已接单成功"，直接返回
+                if phase in ("departure", "pickup", "onboard", "tail", "destination"):
                     return
-                if phase in ("onboard", "tail", "destination", "bill", "unpaid", "complete"):
-                    raise RuntimeError("当前订单已超出接单阶段，停止接单调试")
+                if phase in ("bill", "unpaid", "complete"):
+                    raise RuntimeError("当前订单已超出行程阶段，可能已完成或账单已生成")
             if phase == "complete":
                 return
             if phase in ("unpaid", "complete") and self.args.stop_after == "submitted":
@@ -646,6 +672,10 @@ class DriverUIFlow:
                 # 到达上车点、接载乘客、到达目的地均使用页面滑块/按钮，不模拟位置轨迹。
                 transitions = {"departure": {"pickup"}, "pickup": {"onboard"},
                                "onboard": {"tail", "destination"}, "destination": {"bill", "unpaid", "complete"}}
+                # 送乘客阶段滑动前等待30秒（模拟行驶时间）
+                if phase == "onboard":
+                    LOG.info("送乘客阶段，等待30秒后滑动到达目的地")
+                    time.sleep(30)
                 self.act(root, ACTION_LABELS[phase])
                 try:
                     root, phase = self.wait_for(transitions[phase])
@@ -736,9 +766,7 @@ def positive(value):
 def parser(wda_url=None):
     """构建司机UI命令参数，复用运行配置与金额/超时校验，不启动设备动作。"""
     result = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    from .JRYG_driver_runtime import resolve_runtime
-
-    result.add_argument("--wda-url", default=resolve_runtime().wda_url if wda_url is None else wda_url)
+    result.add_argument("--wda-url", default=wda_url or "", help=argparse.SUPPRESS)
     result.add_argument("--inspect", action="store_true", help="只打开司机 App 并检查状态")
     result.add_argument("--mobile", default=os.environ.get("HK_DRIVER_MOBILE"), help="登录手机号，已有登录态时无需传入")
     result.add_argument("--code", default=os.environ.get("HK_DRIVER_UI_CODE"), help="测试验证码，不写入日志")
@@ -759,33 +787,3 @@ def parser(wda_url=None):
     result.add_argument("--report-dir", default=str(Path(__file__).resolve().parents[1] / "report/driver_ui"))
     return result
 
-
-def main():
-    """校验测试参数并执行状态机；失败留现场，退出码0/1/130表示成功/失败/中断。"""
-    argument_parser = parser()
-    args = argument_parser.parse_args()
-    if args.mobile and (not args.mobile.isdigit() or len(args.mobile) != 8):
-        argument_parser.error("香港测试手机号必须为8位数字")
-    if args.code and (not args.code.isdigit() or len(args.code) != 6):
-        argument_parser.error("测试验证码必须为6位数字")
-    if args.tail and (not args.tail.isdigit() or len(args.tail) != 4):
-        argument_parser.error("乘客尾号必须为4位数字")
-    if args.car_type == "meter" and args.stop_after in ("submitted", "complete") and args.fare is None and not args.inspect:
-        argument_parser.error("打表完整账单流程必须显式传入 --fare")
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    wda.HTTP_TIMEOUT = 20
-    flow = DriverUIFlow(args)
-    try:
-        flow.run()
-        return 0
-    except KeyboardInterrupt:
-        LOG.warning("运行已停止；未取消订单、未收车，请检查司机 App 当前状态")
-        return 130
-    except Exception as exc:
-        LOG.error("司机端流程失败：%s", exc)
-        flow.snapshot("failed")
-        return 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())

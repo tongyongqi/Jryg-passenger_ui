@@ -76,6 +76,7 @@ def normalized_tree(source, package):
             "label": text or node.get("content-desc", ""), "name": resource,
             "value": text, "placeholderValue": hint, "resource-id": resource,
             "visible": str(visible).lower(), "enabled": node.get("enabled", "true"),
+            "clickable": node.get("clickable", "false"),
             "x": str(x1), "y": str(y1), "width": str(x2 - x1), "height": str(y2 - y1),
         })
         for child in node:
@@ -162,7 +163,7 @@ class AndroidSelector:
         """优先原生ID和类定位；文字/描述分支合并后保持可见、可用及唯一性合同。"""
         query = self.query
         class_name = CLASS_MAP.get(query.get("className"), query.get("className"))
-        if "resourceId" in query:
+        if query.get("resourceId"):
             locators = [("id", query["resourceId"])]
         elif "className" in query:
             locators = [("class name", class_name)]

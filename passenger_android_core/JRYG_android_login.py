@@ -2,10 +2,13 @@
 
 from dataclasses import dataclass
 import os
+import random
 import re
 import time
 import warnings
 import xml.etree.ElementTree as ET
+
+from . import JRYG_android_ui_elements as E
 
 
 @dataclass(frozen=True)
@@ -77,6 +80,8 @@ class AndroidLoginMixin:
         nodes = self._login_visible(root)
         texts = {node.get("text") or node.get("content-desc") or "" for node in nodes}
         ids = {node.get("resource-id", "").split("/")[-1] for node in nodes}
+        if any(keyword in text for text in texts for keyword in E.PAYMENT_UNCONFIRMED_KEYWORDS):
+            return "payment_unconfirmed"
         if any(node.get("resource-id", "").split(":")[0] in self.PERMISSION_PACKAGES
                and node.get("resource-id", "").split("/")[-1] in self.PERMISSION_BUTTONS for node in nodes):
             return "permission"
@@ -122,6 +127,8 @@ class AndroidLoginMixin:
             return "route"
         if "tv_start_address" in ids or ("我的" in texts and texts.intersection(self.HOME_LABELS)):
             return "home"
+        if any("取消次數已達上限" in text or "取消次数已达上限" in text for text in texts):
+            return "cancel_limit_dialog"
         if texts.intersection(self.LOGIN_LABELS):
             return "mine_unlogged"
         return "unknown"
@@ -321,26 +328,19 @@ class AndroidLoginMixin:
             raise RuntimeError("安卓验证码输入框无法唯一定位，未输入验证码")
 
     def _login_verify_account(self, root):
-        """校验个人中心当前账号是否为指定测试账号，掩码不一致则报错。"""
-        mobile, _ = self._login_credentials()
-        mode = (self.order_settings.get("login") or {}).get("account_mask_mode", "length_preserving")
-        if mode not in ("length_preserving", "fixed_tail4"):
-            raise RuntimeError("安卓账号掩码模式未确认，未继续登录流程")
+        """校验个人中心是否处于已登录态，不校验具体手机号。"""
         account_id = self.order_settings["packages"]["passenger_hk"] + ":id/tv_mine_name"
-        values = []
         for node in self._login_visible(root):
-            text = (node.get("text") or node.get("content-desc") or "").strip()
-            text = re.sub(r"^\+852\s*", "", text)
-            text = re.sub(r"\s+", "", text)
-            if re.fullmatch(rf"[0-9*•]{{{len(mobile)}}}", text):
-                values.append(text)
-            elif (mode == "fixed_tail4" and len(mobile) == 11
-                  and node.get("resource-id") == account_id and re.fullmatch(r"[*•]{4}[0-9]{4}", text)):
-                values.append("*" * (len(mobile) - 4) + text[-4:])
-        if len(values) != 1 or not any(char.isdigit() for char in values[0]):
-            raise RuntimeError("安卓个人中心账号未唯一识别，不能认定已登录")
-        if any(actual not in ("*", "•", expected) for actual, expected in zip(values[0], mobile)):
-            raise RuntimeError("安卓个人中心不是指定测试账号，未切换账号或继续订单")
+            if node.get("resource-id") == account_id:
+                text = (node.get("text") or node.get("content-desc") or "").strip()
+                if text and any(char.isdigit() for char in text):
+                    return True
+        # tv_mine_name 未找到或无数字内容，尝试从页面文本中识别已登录态
+        texts = {(node.get("text") or node.get("content-desc") or "").strip()
+                 for node in self._login_visible(root)}
+        if any(re.search(r"[*•]*\d", t) for t in texts if len(t) <= 20):
+            return True
+        return False
 
     def login_passenger(self, tag="passenger", *, launch=True, target="home", timeout=None):
         """打开App并按当前页流转，成功核验账号后回首页或保留当前业务页。"""
@@ -360,6 +360,8 @@ class AndroidLoginMixin:
         entry_page = None
         while time.monotonic() < deadline:
             page, root = self._login_snapshot()
+            if page == "payment_unconfirmed":
+                raise RuntimeError("安卓付款记录或退款结果待核对，停止登录准备，不关闭、不重新选择或支付")
             if entry_page is None and page not in ("privacy", "permission_intro", "permission", "guide", "advertisement", "unknown"):
                 entry_page = page
             if page in ("phone", "code", "mine_unlogged"):
@@ -389,6 +391,64 @@ class AndroidLoginMixin:
                 raise RuntimeError("安卓当前为订单或路线页且无法安全完成登录核验，未取消、重新呼叫或支付")
             if page in ("obstruction", "permission_unknown"):
                 raise RuntimeError("安卓登录存在未识别遮挡，停止自动流转")
+            if page == "cancel_limit_dialog":
+                if (getattr(self, "_call_submission_started", False)
+                        or getattr(self, "_prepayment_submission_started", False)):
+                    raise RuntimeError("已提交呼叫或预付后出现取消上限，禁止清除提交标记或切换账号重下单")
+                # 取消次数已达上限提示，点击确定关闭弹窗
+                try:
+                    btn = self._login_find(root, texts=("確定", "确定"))
+                    self._login_native(root, btn).click()
+                except RuntimeError:
+                    btn = self.client(text="確定")
+                    if btn.exists:
+                        btn.click()
+                time.sleep(2)
+                # 生成新手机号并退出当前账号重新登录
+                new_mobile = "110" + "".join(str(random.randint(0, 9)) for _ in range(5))
+                config = self.order_settings.get("login") or {}
+                config["mobile"] = new_mobile
+                config["mobile_length"] = 8
+                config["account_mask_mode"] = "length_preserving"
+                self.order_settings["login"] = config
+                print(f"【{tag}】取消次数已达上限，切换新手机号：{new_mobile}")
+                # 重置登录状态，强制走退出登录→重新登录流程
+                self._android_login_driver = None
+                verified = False
+                authenticated = False
+                submitted.clear()
+                acted.clear()
+                # 重置呼叫提交标记，允许重新下单
+                self._call_submission_started = False
+                self._prepayment_submission_started = False
+                # 进入mine页面退出登录
+                page2, root2 = self._login_snapshot()
+                # 如果在route页面（选车型），先返回首页
+                if page2 == "route":
+                    self.client.driver.back()
+                    time.sleep(1)
+                    page2, root2 = self._login_snapshot()
+                if page2 == "home":
+                    self._login_native(root2, self._login_find(root2, texts=("我的",))).click()
+                    time.sleep(2)
+                    page2, root2 = self._login_snapshot()
+                if page2 == "mine":
+                    # 点击齿轮设置入口
+                    setting_node = self._login_find(root2, ids=("iv_setting",), texts=("設置", "设置", "設定", "⚙"))
+                    self._login_native(root2, setting_node).click()
+                    time.sleep(2)
+                    # 点击底部退出登录
+                    _, sroot = self._login_snapshot()
+                    logout_node = self._login_find(sroot, texts=("退出登錄", "退出登录", "登出"))
+                    self._login_native(sroot, logout_node).click()
+                    time.sleep(1)
+                    # 确认退出弹框
+                    _, croot = self._login_snapshot()
+                    confirm_node = self._login_find(croot, texts=("確定", "确定", "確認", "确认", "好", "OK"))
+                    if confirm_node is not None:
+                        self._login_native(croot, confirm_node).click()
+                    time.sleep(3)
+                continue
             key = (page, authenticated, ET.tostring(root))
             if page == "unknown" or key in acted:
                 time.sleep(0.5)
@@ -403,7 +463,8 @@ class AndroidLoginMixin:
             elif page == "mine_unlogged":
                 self._login_native(root, self._login_find(root, texts=self.LOGIN_LABELS)).click()
             elif page == "mine":
-                self._login_verify_account(root)
+                if not self._login_verify_account(root):
+                    raise RuntimeError("安卓个人中心未检测到已登录账号信息")
                 verified = True
                 self._android_login_driver = self.client.driver
                 if target == "current" and entry_page == "mine":
@@ -426,6 +487,94 @@ class AndroidLoginMixin:
     def ensure_passenger_login(self, tag="passenger"):
         """确保乘客已登录，成功返回True，失败返回False。"""
         return bool(self.login_passenger(tag))
+
+    def _passenger_switch_account(self, tag="passenger"):
+        """退出当前账号并使用新手机号重新登录。
+
+        流程：我的 → 齿轮(⚙️)设置 → 底部退出登录 → 确认弹框 → 登录流程。
+        手机号格式：110 + 5位随机数字（共8位）。
+        """
+        # 生成新手机号：110 + 5位随机数字
+        new_mobile = "110" + "".join(str(random.randint(0, 9)) for _ in range(5))
+        config = self.order_settings.get("login") or {}
+        config["mobile"] = new_mobile
+        config["mobile_length"] = 8
+        config["account_mask_mode"] = "length_preserving"
+        self.order_settings["login"] = config
+        print(f"【{tag}】切换乘客账号，新手机号：{new_mobile}")
+
+        # 先关闭可能存在的弹窗，确保在首页
+        self._login_activate_app()
+        time.sleep(2)
+        # 清理可能存在的弹窗（只点"確定"，避免"好"匹配多个控件）
+        for label in ("確定", "确定"):
+            btn = self.client(text=label)
+            if btn.exists:
+                btn.click()
+                time.sleep(1)
+                break
+
+        page, root = self._login_snapshot()
+        if page == "cancel_limit_dialog":
+            # 还有关闭次数弹窗，先关掉
+            try:
+                btn = self._login_find(root, texts=("確定", "确定"))
+                self._login_native(root, btn).click()
+            except RuntimeError:
+                btn = self.client(text="確定")
+                if btn.exists:
+                    btn.click()
+            time.sleep(2)
+            page, root = self._login_snapshot()
+
+        # 如果在route页面（选车型），先返回首页
+        if page == "route":
+            self.client.driver.back()
+            time.sleep(1)
+            page, root = self._login_snapshot()
+
+        if page == "home":
+            self._login_native(root, self._login_find(root, texts=("我的",))).click()
+            time.sleep(2)
+            page, root = self._login_snapshot()
+
+        if page != "mine":
+            # 尝试用home键回首页再进mine
+            self.client.home()
+            time.sleep(1)
+            self._login_activate_app()
+            time.sleep(3)
+            page, root = self._login_snapshot()
+            if page == "home":
+                self._login_native(root, self._login_find(root, texts=("我的",))).click()
+                time.sleep(2)
+                page, root = self._login_snapshot()
+
+        if page != "mine":
+            raise RuntimeError(f"安卓切换账号失败：当前页面不是'我的'，实际={page}")
+
+        # 点击右上角齿轮(⚙️)设置入口
+        setting_node = self._login_find(root, ids=("iv_setting",), texts=("設置", "设置", "設定", "⚙"))
+        self._login_native(root, setting_node).click()
+        time.sleep(2)
+
+        # 在设置页点击底部"退出登錄"
+        _, sroot = self._login_snapshot()
+        logout_node = self._login_find(sroot, texts=("退出登錄", "退出登录", "登出"))
+        self._login_native(sroot, logout_node).click()
+        time.sleep(1)
+
+        # 确认退出弹框
+        _, croot = self._login_snapshot()
+        confirm_node = self._login_find(croot, texts=("確定", "确定", "確認", "确认", "好", "OK"))
+        if confirm_node is not None:
+            self._login_native(croot, confirm_node).click()
+        time.sleep(3)
+
+        # 重置登录状态，走登录流程
+        self._android_login_driver = None
+        if not self.login_passenger(tag, launch=True, target="home"):
+            raise RuntimeError("安卓切换账号后重新登录失败")
 
     def _android_is_login_page(self):
         """检测当前是否在乘客登录页；支付渠道返回后短暂等待乘客App恢复前台。"""

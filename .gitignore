@@ -2,6 +2,9 @@
 .venv/
 venv/
 
+# Local credentials
+config/JRYG_settings.local.yaml
+
 # Test reports and generated data
 report/
 data/

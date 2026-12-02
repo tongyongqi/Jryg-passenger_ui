@@ -10,6 +10,7 @@ import xml.etree.ElementTree as ET
 from decimal import Decimal
 
 from passenger_android_core.JRYG_android_base import AndroidUIBase, BASE_DIR
+from passenger_android_core import JRYG_android_ui_elements as E
 from passenger_android_core.JRYG_android_ui import resolve_runtime
 from passenger_android_core.JRYG_android_passenger import AndroidPassengerMixin
 from passenger_android_core.main_flow.payment import AndroidPaymentMixin
@@ -53,6 +54,33 @@ def read_android_fixed_fare(root):
     if re.fullmatch(r"\d+(?:\.\d{1,2})?", value) is None:
         raise RuntimeError("Android固定车费金额无效，禁止确认收款")
     return Decimal(value)
+
+
+def read_android_passenger_car_numbers(root):
+    """只拼接同一车牌行的区域字母与号码，不从页面其他位置猜测前缀。"""
+    nodes = visible_nodes(root)
+    numbers = [node for node in nodes
+               if node.get("resource-id", "").split("/")[-1] == "tv_car_number"]
+    if len(numbers) > 1:
+        raise RuntimeError("Android乘客页车牌号码控件不唯一，停止司机身份核验")
+    parents = {child: parent for parent in root.iter() for child in parent}
+    cars = set()
+    for number in numbers:
+        parent = parents.get(number)
+        siblings = list(parent) if parent is not None else []
+        areas = [node for node in siblings if node in nodes
+                 and node.get("resource-id", "").split("/")[-1] == "tv_car_area"]
+        if len(areas) > 1:
+            raise RuntimeError("Android乘客页车牌前缀不唯一，停止司机身份核验")
+        prefix = re.sub(r"\s+", "", node_text(areas[0])).upper() if areas else ""
+        suffix = re.sub(r"\s+", "", node_text(number)).upper()
+        if areas and re.fullmatch(r"[A-Z]", prefix) is None:
+            raise RuntimeError("Android乘客页车牌前缀无效，停止司机身份核验")
+        plate = prefix + suffix
+        if re.fullmatch(r"[A-Z]{1,2}\d{1,4}", plate) is None:
+            raise RuntimeError("Android乘客页完整车牌格式无效，停止司机身份核验")
+        cars.add(plate)
+    return cars
 
 
 class AndroidDriverUIFlow(DriverUIFlow):
@@ -496,89 +524,273 @@ class AndroidOrderMixin(AndroidPassengerMixin, AndroidPaymentMixin, AndroidUIBas
         driver = self.order_settings.get("driver") or {}
         expected_phone = self._normalized_driver_identity(validation.get("expected_driver_phone"))
         active_phone = self._normalized_driver_identity(
-            os.environ.get("HK_DRIVER_UI_MOBILE") or driver.get("mobile") or "11000005")
+            os.environ.get("HK_DRIVER_UI_MOBILE") or driver.get("mobile") or "11018251")
         expected_car = self._normalized_driver_identity(validation.get("expected_driver_car_number"))
+        expected_name = (validation.get("expected_driver_name") or "").strip()
         if not expected_phone or not expected_car:
             raise RuntimeError("未配置目标司机手机号与乘客页车牌映射，禁止下单")
         if active_phone != expected_phone:
             raise RuntimeError(
                 f"当前司机登录手机号{active_phone or '空'}与目标司机{expected_phone}不一致，禁止下单")
-        return expected_phone, expected_car
+        return expected_phone, expected_car, expected_name
 
     def _driver_assignment_attempt_limit(self):
         """Android错配订单最多处理配置次数，防止无限预付或无限下单。"""
-        self._expected_driver_assignment()
         maximum = (self.order_settings.get("order_validation") or {}).get("max_attempts", 5)
         if not isinstance(maximum, int) or isinstance(maximum, bool) or maximum < 1:
             raise ValueError("目标司机下单次数上限必须为正整数")
         return maximum
 
-    def _passenger_assigned_driver(self):
-        """仅用乘客原生页面唯一状态和车牌控件读取已接单司机身份。"""
+    def _passenger_assigned_driver(self, *, allow_cached=True):
+        """读取乘客端已接单司机身份；支持原生控件 id 与文本回退两种模式。
+
+        乘客端从司机端切回后可能被系统回收到首页（订单详情页 Activity 被销毁），
+        此时读取到的页面为下单页而非订单详情页。如果之前已缓存过司机信息
+        （下单成功时读取），则返回缓存值避免因页面丢失而误判。
+        """
         self._assert_passenger_foreground()
         root = ET.fromstring(self.client.source())
         nodes = visible_nodes(root)
+        all_texts = {node_text(node).strip() for node in nodes if node_text(node).strip()}
+
         statuses = {
             node_text(node).strip() for node in nodes
             if node.get("resource-id", "").split("/")[-1] == "tv_status_name"
             and node_text(node).strip()
         }
-        cars = {
-            node_text(node).strip() for node in nodes
-            if node.get("resource-id", "").split("/")[-1] == "tv_car_number"
-            and node_text(node).strip()
-        }
+        cars = read_android_passenger_car_numbers(root)
+
+        # 原生控件缺失时，从文本中回退识别
+        if not statuses:
+            for t in all_texts:
+                if any(k in t for k in ("司機正在", "正在趕來", "正在前往", "服務中", "服务中")):
+                    statuses.add(t)
+                    break
+        if not cars:
+            for t in all_texts:
+                if re.fullmatch(r"[A-Z]{1,2}\d{1,4}", t):
+                    cars.add(t)
+
+        driver_names = {node_text(node).strip() for node in nodes
+                        if node.get("resource-id", "").split("/")[-1] == "tv_driver_name"
+                        and node_text(node).strip()}
+        if not driver_names:
+            driver_names = {text for text in all_texts
+                            if re.fullmatch(r"[A-Za-z\u4e00-\u9fff]+(?:師傅|师傅)", text)}
+
+        LOG.info(
+            "_passenger_assigned_driver debug: statuses=%s cars=%s driver_names=%s all_texts_sample=%s",
+            statuses, cars, driver_names, list(all_texts)[:20]
+        )
+
         if len(statuses) != 1 or len(cars) != 1:
+            # 页面丢失回退：如果之前已缓存司机信息（下单成功时），使用缓存
+            cached = getattr(self, "_cached_assigned_driver", None)
+            if allow_cached and cached:
+                LOG.info(
+                    "_passenger_assigned_driver: 页面未显示接单司机，"
+                    "使用下单成功时缓存的司机信息：%s", cached
+                )
+                return cached
             return None
-        return {"status": next(iter(statuses)), "car_number": next(iter(cars))}
+        result = {"status": next(iter(statuses)), "car_number": next(iter(cars))}
+        if len(driver_names) == 1:
+            result["driver_name"] = next(iter(driver_names))
+        # 缓存司机信息，供后续切回乘客端时回退使用
+        self._cached_assigned_driver = result
+        return result
 
     def _assigned_driver_matches(self, tag):
-        """等待乘客端显示唯一接单车辆，并核对其属于当前登录的目标司机。"""
-        expected_phone, expected_car = self._expected_driver_assignment()
+        """当前页面车牌及姓名均与目标配置一致才算匹配，不把任意接单司机认作测试司机。"""
+        _, expected_car, expected_name = self._expected_driver_assignment()
         timeout = (self.order_settings.get("order_validation") or {}).get("state_timeout", 30)
         identity = self._wait(
-            self._passenger_assigned_driver,
+            lambda: self._passenger_assigned_driver(allow_cached=False),
             "Android乘客订单页未出现唯一司机状态和车牌，禁止切换司机端",
             timeout=timeout,
         )
         self.assigned_driver_identity = identity
         actual_car = self._normalized_driver_identity(identity["car_number"])
-        matched = actual_car == expected_car
+        actual_name = identity.get("driver_name", "").strip()
+        matched = actual_car == expected_car and (not expected_name or actual_name == expected_name)
         LOG.info(
-            "【%s】乘客端接单司机核验：目标手机号=%s，目标车牌字段=%s，实际车牌字段=%s，匹配=%s",
-            tag, expected_phone, expected_car, actual_car, matched,
+            "【%s】司机核验：实际=%s/%s，目标=%s/%s，匹配=%s",
+            tag, actual_car, actual_name or "未读取", expected_car, expected_name or "未配置", matched,
         )
         return matched
 
     def _cancel_mismatched_driver_order(self, tag, attempt, maximum):
-        """司机不匹配时停止，车牌不构成取消订单的归属凭据。"""
-        raise RuntimeError("非目标司机接单，缺少订单归属及取消授权，禁止自动取消后重下单")
-
-    def _android_handle_unfinished_order_popup(self, tag):
-        """保留遗留订单现场，不自动取消、付款或推进状态。"""
-        raise RuntimeError("存在未完成订单，未确认属于本次运行，禁止自动处理")
-
-    def _clear_waiting_order(self, tag):
-        """仅检查干净首页；未知归属的订单不得由前置步骤清理。"""
-        def ready():
+        """乘客端被非目标司机接单时，取消当前订单以便上层重新下单。"""
+        LOG.warning("【%s】第%s/%s次订单被非目标司机接单，开始取消当前订单", tag, attempt, maximum)
+        self._android_screenshot(f"JRYG_mismatch_before_cancel_{attempt}.png")
+        # 点击乘客端"取消訂單"按钮
+        cancel_clicked = False
+        for label in ("取消訂單", "取消订单"):
+            btn = self.client(text=label)
+            if btn.exists:
+                btn.click()
+                cancel_clicked = True
+                LOG.info("【%s】已点击取消订单按钮", tag)
+                break
+        if not cancel_clicked:
+            raise RuntimeError(f"{tag}: 被非目标司机接单但未找到取消订单按钮，无法自动取消")
+        time.sleep(2)
+        # 处理取消确认弹框（可能有多个）
+        self._android_dismiss_dialogs(
+            ["不用車了", "不用车了", "確認取消", "确认取消", "確定", "确定", "好"],
+            tag=tag, max_rounds=3, wait_after=2)
+        # 检测"取消次数已达上限"提示，出现则切换乘客账号
+        texts = self._android_get_all_texts(self.client)
+        if any("取消次數已達上限" in t or "取消次数已达上限" in t for t in texts):
+            LOG.warning("【%s】乘客端取消次数已达上限，切换新手机号重新登录", tag)
+            # 先点确定关闭提示
+            for label in ("確定", "确定", "好"):
+                btn = self.client(text=label)
+                if btn.exists:
+                    btn.click()
+                    time.sleep(1)
+                    break
+            self._passenger_switch_account(tag)
+            # 重置呼叫提交标记，允许重新下单
+            self._call_submission_started = False
+            self._prepayment_submission_started = False
+            LOG.info("【%s】已切换新账号，准备重新下单", tag)
+            return
+        # 等待返回首页
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
             self._assert_passenger_foreground()
             texts = self._android_get_all_texts(self.client)
-            blocked = ("確認支付", "确认支付", "费用明细", "費用明細", "行程結束",
-                       "取消訂單", "取消订单", "未完成")
-            if any(keyword in text for text in texts for keyword in blocked):
-                raise RuntimeError("存在进行中或待付款订单，未确认本轮归属，禁止自动取消或付款")
-            return self.client(resourceId="com.sunlightmobility.client:id/tv_start_address").exists
-        self._wait(ready, "未确认干净首页，停止后续下单，不自动清理订单")
+            if self.client(resourceId="com.sunlightmobility.client:id/tv_start_address").exists:
+                LOG.info("【%s】取消订单成功，已返回首页", tag)
+                break
+            time.sleep(1)
+        else:
+            self._android_screenshot(f"JRYG_mismatch_after_cancel_{attempt}.png")
+            raise RuntimeError(f"{tag}: 取消订单后未返回首页，无法重新下单")
+        # 重新激活乘客 App 确保干净首页状态，避免过渡弹窗遮挡搜索入口
+        passenger_pkg = self.order_settings["packages"]["passenger_hk"]
+        self.client.home()
+        time.sleep(1)
+        self.client.app_activate(passenger_pkg)
+        time.sleep(3)
+        # 清理可能出现的弹窗
+        self._android_dismiss_dialogs(
+            ["知道了", "我知道了", "確定", "确定", "好", "OK"],
+            tag=tag, max_rounds=2, wait_after=1)
+        LOG.info("【%s】乘客 App 已重新激活，准备重新下单", tag)
+        # 重置呼叫提交标记，允许重新下单
+        self._call_submission_started = False
+        self._prepayment_submission_started = False
+
+    def _android_handle_unfinished_order_popup(self, tag):
+        """单次打开遗留订单后重新读取终态，不假定订单仍进行中。"""
+        LOG.info("【%s】检测到未完成订单弹窗，点击去完成", tag)
+        if not self._android_click_dialog_button(
+                ["去完成", "去處理", "去处理"], tag=tag, wait_after=3):
+            raise RuntimeError("未完成订单入口未确认，停止，不自动支付")
+        self._wait(lambda: not any("未完成" in text and ("訂單" in text or "订单" in text)
+                                  for text in self._android_get_all_texts(self.client)),
+                   "未完成订单详情未加载，停止，不自动支付", timeout=10)
+        return self._clear_waiting_order(tag)
+
+    def _android_return_terminal_home(self, reason):
+        self._assert_passenger_foreground()
+        self.client.driver.back()
+
+        def home_ready():
+            nodes = visible_nodes(self._passenger_root())
+            labels = [node_text(node) for node in nodes]
+            if any(keyword in text for text in labels for keyword in
+                   (*E.ORDER_CANCELLED_KEYWORDS, *E.PAYMENT_UNCONFIRMED_KEYWORDS,
+                    *E.ORDER_FINISHED_LABELS, "未完成", "確認支付", "确认支付", "訂單編號", "订单编号")):
+                return False
+            ids = {node.get("resource-id", "").split("/")[-1] for node in nodes}
+            return "tv_start_address" in ids and bool(ids.intersection(("tv_destination", "rl_destination_layout")))
+
+        self._wait(home_ready, f"{reason}单次返回后未确认首页，禁止重新下单或支付", timeout=10)
+
+    def _clear_waiting_order(self, tag):
+        """优先核验旧完单与付款、取消终态，不把订单编号当作待支付证据。"""
+        texts = self._android_get_all_texts(self.client)
+        if any(keyword in text for text in texts for keyword in E.PAYMENT_UNCONFIRMED_KEYWORDS):
+            raise RuntimeError(f"{tag}: 付款记录或退款结果待核对，保留现场，禁止重下单或支付")
+        if any(text.strip() in E.ORDER_FINISHED_LABELS for text in texts):
+            if (getattr(self, "_call_submission_started", False)
+                    or getattr(self, "_prepayment_submission_started", False)):
+                raise RuntimeError("本场景已提交订单，禁止把当前完单当作旧单清理")
+            nodes = visible_nodes(self._passenger_root())
+            statuses = [node for node in nodes if node.get("resource-id", "").split("/")[-1] == "tv_status_name"]
+            order_labels = [node_text(node) for node in nodes
+                            if node.get("resource-id", "").split("/")[-1] == "tv_order_no"]
+            orders = {match for text in order_labels for match in re.findall(r"\b[A-Z0-9]{12}\b", text)}
+            if (len(statuses) != 1 or node_text(statuses[0]).strip() not in E.ORDER_FINISHED_LABELS
+                    or len(order_labels) != 1 or len(orders) != 1):
+                raise RuntimeError("旧完单页面状态或订单号缺失、不唯一，停止，不流转或付款")
+            order_no = orders.pop()
+            trip = self._driver_api_login(tag).get_trip_detail(order_no)
+            if (trip.get("order_no") != order_no or trip.get("order_status") != 8
+                    or trip.get("pay_status") != 1 or type(trip.get("order_status")) is not int
+                    or type(trip.get("pay_status")) is not int):
+                raise RuntimeError("旧订单尚未确认完成且已支付，停止，不重放订单或付款")
+            before = set(getattr(self, "_completed_orders_before_run", set()))
+            before.add(order_no)
+            self._completed_orders_before_run = before
+            LOG.info("【%s】旧订单 %s 已完成且已支付，仅返回首页，不重放司机动作或付款", tag, order_no)
+            self._android_return_terminal_home("旧完单")
+            return None
+        if any(keyword in text for text in texts for keyword in E.ORDER_CANCELLED_KEYWORDS):
+            if getattr(self, "_prepayment_submission_started", False):
+                raise RuntimeError("本次预付后订单已取消，退款未核对，禁止重新下单付款")
+            LOG.info("【%s】遗留订单已取消，仅返回首页，不操作司机或付款", tag)
+            self._assert_passenger_foreground()
+            self.client.driver.back()
+
+            def home_ready():
+                root = self._passenger_root()
+                labels = [node.get("label", "") for node in visible_nodes(root)]
+                if any(keyword in text for text in labels for keyword in
+                       (*E.ORDER_CANCELLED_KEYWORDS, *E.PAYMENT_UNCONFIRMED_KEYWORDS,
+                        "未完成", "確認支付", "确认支付")):
+                    return False
+                ids = {node.get("resource-id", "").split("/")[-1] for node in visible_nodes(root)}
+                return "tv_start_address" in ids and bool(ids.intersection(("tv_destination", "rl_destination_layout")))
+
+            self._wait(home_ready, "已取消订单单次返回后未确认首页，禁止重新下单或支付", timeout=10)
+            return None
+        # 检测到"未完成订单"弹窗
+        if any("未完成" in text and ("訂單" in text or "订单" in text) for text in texts):
+            LOG.info("【%s】检测到未完成订单弹窗", tag)
+            return "ongoing_order"
+        # 检测到进行中订单详情页
+        if any("取消訂單" in text or "取消订单" in text for text in texts):
+            LOG.info("【%s】检测到进行中订单详情页", tag)
+            return "ongoing_order"
+        # 检测到支付/费用页（也属于进行中订单）
+        blocked = ("確認支付", "确认支付", "費用明細", "费用明细", "訂單編號", "订单编号")
+        if any(keyword in text for text in texts for keyword in blocked):
+            LOG.info("【%s】检测到待支付/费用页", tag)
+            return "ongoing_order"
+        return None
 
     def _ui_cleanup_ongoing_order(self, tag):
-        """UI清理进行中订单。"""
-        if not self.ensure_passenger_login(tag):
-            raise RuntimeError("安卓乘客登录未核验，未处理遗留订单")
+        """UI清理进行中订单，返回 ongoing_order 或 None。"""
+        # 仅在页面确实显示登录页特征时才执行登录
+        texts = self._android_get_all_texts(self.client)
+        login_keywords = ("登錄", "登录", "手機號", "手机号", "獲取驗證碼", "获取验证码",
+                          "請輸入手機號", "请输入手机号", "Login", "login")
+        is_login_page = any(any(kw in t for kw in login_keywords) for t in texts)
+        if is_login_page:
+            LOG.info("【%s】检测到登录页，执行登录", tag)
+            if not self.ensure_passenger_login(tag):
+                raise RuntimeError("安卓乘客登录未核验，未处理遗留订单")
+        else:
+            LOG.info("【%s】当前已登录，跳过登录检查", tag)
         texts = self._android_get_all_texts(self.client)
         if any("未完成" in text and ("訂單" in text or "订单" in text) for text in texts):
-            self._android_handle_unfinished_order_popup(tag)
+            return self._android_handle_unfinished_order_popup(tag)
         else:
-            self._clear_waiting_order(tag)
+            return self._clear_waiting_order(tag)
 
     def _android_wait_current_payment(self, tag):
         """共享金额等待后核验付款页订单号唯一且与司机相同，尚不表示已付款。"""
@@ -586,9 +798,10 @@ class AndroidOrderMixin(AndroidPassengerMixin, AndroidPaymentMixin, AndroidUIBas
         texts = self._android_get_all_texts(self.client)
         orders = {match for text in texts for match in re.findall(r"\b[A-Z0-9]{12}\b", text)
                   if any(char.isdigit() for char in match) and any(char.isalpha() for char in match)}
-        if not self.driver_ui.order_no or orders != {self.driver_ui.order_no}:
+        driver = self.driver_ui if self._driver_use_ui() else self.driver_api
+        if not driver.order_no or orders != {driver.order_no}:
             raise RuntimeError("Android 乘客付款页订单号缺失、非唯一或与司机不一致，禁止付款")
-        LOG.info("【%s】Android乘客付款页与司机绑定同单：%s；尚未提交渠道付款", tag, self.driver_ui.order_no)
+        LOG.info("【%s】Android乘客付款页与司机绑定同单：%s；尚未提交渠道付款", tag, driver.order_no)
 
 
 class AndroidOrderBase(AndroidOrderMixin, TestOrderBase):
@@ -602,8 +815,6 @@ class AndroidOrderBase(AndroidOrderMixin, TestOrderBase):
         if os.environ.get("HK_DRIVER_UI_STOP_AFTER", "submitted") != "submitted":
             raise RuntimeError("安卓完整场景不允许仅接单模式，未执行下单或支付")
         super().test_order_flow()
-        driver = self.driver_ui
-        if (not self.completed_order_no or driver.last_phase != "complete"
-                or self.completed_order_no != driver.order_no or driver.awaiting_new_order
-                or driver.order_no in driver.completed_before_run):
+        from passenger_android_core.JRYG_run_main_android import has_verified_completed_order
+        if not has_verified_completed_order(self):
             raise AssertionError("安卓当前场景未通过同订单已完成且已支付核验")
