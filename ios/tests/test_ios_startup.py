@@ -1,0 +1,113 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+from unittest.mock import Mock
+
+import pytest
+
+import JRYG_run_six_scenarios_ios as entry
+from runners import JRYG_run_main_ios as runner
+from ui_framework import JRYG_dingtalk_report as report
+
+
+@pytest.fixture
+def offline(monkeypatch):
+    monkeypatch.setenv("HK_DRIVER_UI_STOP_AFTER", "submitted")
+    sleep = Mock()
+    monkeypatch.setattr(runner.time, "sleep", sleep)
+    monkeypatch.setattr(report, "notify_batch", Mock())
+    return sleep
+
+
+@pytest.mark.parametrize("prior_completed", [False, True])
+def test_signing_failure_stops_shared_batch_without_retry(tmp_path, offline, prior_completed, capsys):
+    calls = []
+
+    def run_case(case, args):
+        calls.append(case)
+        if prior_completed and len(calls) == 1:
+            path = Path(next(arg.split("=", 1)[1] for arg in args if arg.startswith("--batch-result=")))
+            path.write_text(json.dumps({"exit_code": 0, "completed_orders": [{"order_no": "test-completed"}]}))
+            return 0
+        return 78
+
+    assert runner.run_batch(["a.py", "b.py", "c.py"], [], run_case=run_case, report_dir=tmp_path) == 78
+    rows = json.loads(next(tmp_path.glob("batches/*/batch_result.json")).read_text())["cases"]
+    failed_index = int(prior_completed)
+    assert calls == (["a.py", "b.py"] if prior_completed else ["a.py"])
+    failed = rows[failed_index]
+    assert failed["status"] == "failed"
+    assert failed["reason_code"] == "wda_signing"
+    assert failed["failures"][0]["phase"] == "setup"
+    assert failed["retry_safe"] is False
+    assert failed["retry_count"] == 0
+    assert len(failed["attempts"]) == 1
+    assert all(row["status"] == "not_run" and row["reason_code"] == "wda_signing"
+               for row in rows[failed_index + 1:])
+    if prior_completed:
+        assert rows[0]["status"] == "passed"
+        offline.assert_called_once_with(10)
+    else:
+        offline.assert_not_called()
+    assert "停止批次" in capsys.readouterr().out
+    report.notify_batch.assert_called_once()
+
+
+@pytest.mark.parametrize("platform,write_result", [("android", False), ("ios", True)])
+def test_exit_78_without_ios_preparation_contract_does_not_classify_signing(tmp_path, offline, platform, write_result):
+    calls = []
+
+    def run_case(case, args):
+        calls.append(case)
+        if write_result:
+            path = Path(next(arg.split("=", 1)[1] for arg in args if arg.startswith("--batch-result=")))
+            path.write_text(json.dumps({"exit_code": 78, "completed_orders": []}))
+        return 78
+
+    assert runner.run_batch(["a.py", "b.py"], [], run_case=run_case,
+                            report_dir=tmp_path, platform=platform) == 78
+    rows = json.loads(next(tmp_path.glob("batches/*/batch_result.json")).read_text())["cases"]
+    assert calls == ["a.py", "b.py"]
+    assert all(row["reason_code"] != "wda_signing" and row["retry_safe"] is False for row in rows)
+
+
+@pytest.mark.parametrize("log,started,ready,expected", [
+    ("error: No Accounts: Add a new account in Accounts settings.", True, False, 78),
+    ("error: No profiles for 'com.tyq.WebDriverAgentRunner.xctrunner' were found", True, False, 78),
+    ("error: No signing certificate 'Apple Development' found", True, False, 78),
+    ("error: No Accounts: Add a new account", False, False, 1),
+    ("error: compilation failed", True, False, 1),
+    ("Developer App Certificate is not trusted", True, False, 1),
+    ("error: No Accounts: Add a new account", True, True, 0),
+])
+def test_shell_reports_signing_only_for_current_failed_build(tmp_path, log, started, ready, expected):
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "wda-ios.log").write_text(log)
+    source = (Path(runner.BASE_DIR) / "runners/JRYG_run_hk_ios.sh").read_text()
+    block = source.split("# 最终确认 WDA 已就绪\n", 1)[1].split(
+        '"$PYTHON" -m ui_framework.JRYG_device_guard --wda-url "$WDA_URL" &', 1)[0]
+    env = {**os.environ, "BASE_DIR": str(tmp_path), "XCODE_PID": "test-build" if started else ""}
+    result = subprocess.run(["/bin/bash", "-uc", "wda_ready() { " + ("true" if ready else "false") + "; };\n" + block],
+                            env=env, capture_output=True, text=True, timeout=5)
+    assert result.returncode == expected
+    if expected == 78:
+        assert "Signing & Capabilities" in result.stdout
+        assert "未下单或付款" in result.stdout
+    else:
+        assert "WDA签名配置不可用" not in result.stdout
+
+
+def test_batch_entry_and_order_labels_match_current_five_cases(monkeypatch, capsys):
+    monkeypatch.setattr(entry.sys, "platform", "darwin")
+    monkeypatch.setattr(entry.os, "execve", Mock())
+    assert entry.main(["--collect-only"]) == 0
+    assert "共五例" in capsys.readouterr().out
+    monkeypatch.setattr(runner, "init_all_dirs", Mock())
+    monkeypatch.setattr(runner.pytest, "main", Mock(return_value=0))
+    assert runner.run_tests(["--batch", "--collect-only"]) == 0
+    args = runner.pytest.main.call_args.args[0]
+    files = [arg for arg in args if Path(arg).name.startswith("JRYG_test_ios_")]
+    assert len(files) == 5
+    assert "打表直接Alipay" not in capsys.readouterr().out

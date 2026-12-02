@@ -1,0 +1,30 @@
+# Python virtual environment
+.venv/
+venv/
+
+# Test reports and generated data
+report/
+data/
+output/
+screenshots/
+logs/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+
+# Appium / logs
+*.log
+
+# iOS WDA build artifacts
+iOS-Tagent/DerivedData-ios/
+iOS-Tagent/DerivedData-wda-reinstall/
+iOS-Tagent/build/
+iOS-Tagent/node_modules/
