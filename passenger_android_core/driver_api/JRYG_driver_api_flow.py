@@ -474,25 +474,29 @@ class DriverApiFlow:
     def _start_socket_location(self):
         """启动 Socket 长连接位置上报。"""
         if not self.token:
-            logger.warning("【司机Socket】未登录，跳过位置上报")
-            return
-        if self._socket and getattr(self._socket, "connected", False):
+            raise RuntimeError("司机Socket未登录，停止派单轮询")
+        if (self._socket and getattr(self._socket, "connected", False)
+                and getattr(self._socket, "logged_in", False)):
             logger.info("【司机Socket】已在运行中，跳过")
             return
         if _JRYGSocketClient is None:
-            logger.warning("【司机Socket】JRYGSocketClient 未加载，跳过位置上报；"
-                           "调度引擎可能因坐标时效不通过而不派单")
-            return
+            raise RuntimeError("司机Socket客户端未加载，停止派单轮询")
         self._socket = _JRYGSocketClient(
             self.token,
             lat=DRIVER_LATITUDE,
             lng=DRIVER_LONGITUDE,
         )
-        if not self._socket.connect():
-            logger.warning("【司机Socket】连接失败，调度引擎可能无法派单")
-        else:
-            logger.info("【司机Socket】位置上报已启动（lat=%s, lng=%s）",
-                        DRIVER_LATITUDE, DRIVER_LONGITUDE)
+        for attempt in range(1, 4):
+            if self._socket.connect():
+                logger.info("【司机Socket】位置上报已启动（lat=%s, lng=%s）",
+                            DRIVER_LATITUDE, DRIVER_LONGITUDE)
+                return
+            logger.warning("【司机Socket】连接未确认，第%s/3次；仅重建连接，不重发订单或付款", attempt)
+            self._socket.disconnect()
+            if attempt < 3:
+                time.sleep(2)
+        self._stop_socket_location()
+        raise RuntimeError("司机Socket三次连接均未确认，停止派单轮询，不重下单或付款")
 
     def _stop_socket_location(self):
         """停止 Socket 位置上报。"""

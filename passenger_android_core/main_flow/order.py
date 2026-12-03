@@ -699,14 +699,14 @@ class AndroidOrderMixin(AndroidPassengerMixin, AndroidPaymentMixin, AndroidUIBas
         self.client.driver.back()
 
         def home_ready():
-            nodes = visible_nodes(self._passenger_root())
+            root = self._passenger_root()
+            nodes = visible_nodes(root)
             labels = [node_text(node) for node in nodes]
             if any(keyword in text for text in labels for keyword in
                    (*E.ORDER_CANCELLED_KEYWORDS, *E.PAYMENT_UNCONFIRMED_KEYWORDS,
                     *E.ORDER_FINISHED_LABELS, "未完成", "確認支付", "确认支付", "訂單編號", "订单编号")):
                 return False
-            ids = {node.get("resource-id", "").split("/")[-1] for node in nodes}
-            return "tv_start_address" in ids and bool(ids.intersection(("tv_destination", "rl_destination_layout")))
+            return self._is_passenger_home(root)
 
         self._wait(home_ready, f"{reason}单次返回后未确认首页，禁止重新下单或支付", timeout=10)
 
@@ -753,8 +753,7 @@ class AndroidOrderMixin(AndroidPassengerMixin, AndroidPaymentMixin, AndroidUIBas
                        (*E.ORDER_CANCELLED_KEYWORDS, *E.PAYMENT_UNCONFIRMED_KEYWORDS,
                         "未完成", "確認支付", "确认支付")):
                     return False
-                ids = {node.get("resource-id", "").split("/")[-1] for node in visible_nodes(root)}
-                return "tv_start_address" in ids and bool(ids.intersection(("tv_destination", "rl_destination_layout")))
+                return self._is_passenger_home(root)
 
             self._wait(home_ready, "已取消订单单次返回后未确认首页，禁止重新下单或支付", timeout=10)
             return None
@@ -786,6 +785,8 @@ class AndroidOrderMixin(AndroidPassengerMixin, AndroidPaymentMixin, AndroidUIBas
                 raise RuntimeError("安卓乘客登录未核验，未处理遗留订单")
         else:
             LOG.info("【%s】当前已登录，跳过登录检查", tag)
+        if any(text.strip() in ("溫馨提示", "温馨提示") for text in texts):
+            self._android_dismiss_charter_order_notice(tag)
         texts = self._android_get_all_texts(self.client)
         if any("未完成" in text and ("訂單" in text or "订单" in text) for text in texts):
             return self._android_handle_unfinished_order_popup(tag)

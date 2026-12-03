@@ -11,6 +11,7 @@ from passenger_android_core import JRYG_android_ui_elements as E
 from passenger_android_core.JRYG_android_ui import normalized_tree
 from passenger_android_core.main_flow.order import AndroidOrderBase
 from passenger_android_core.main_flow import order_flow
+from cases.main_flow_cases.home_tab_fixture import add_home_tabs
 
 
 PREFIX = E.PASSENGER_BUNDLE_ID + ":id/"
@@ -154,6 +155,7 @@ def test_reopening_order_from_home_closes_notice_before_identity_check():
     route = ET.Element("XCUIElementTypeApplication", bundleId=E.PASSENGER_BUNDLE_ID)
     ET.SubElement(route, "XCUIElementTypeStaticText", visible="true", label="確認呼叫")
     native_home = ET.Element("hierarchy")
+    add_home_tabs(native_home)
     text_node(native_home, "tv_start_address", "蟹洞")
     text_node(native_home, "tv_destination", "想要去哪裡？")
     card_node = ET.SubElement(native_home, "android.widget.RelativeLayout", {

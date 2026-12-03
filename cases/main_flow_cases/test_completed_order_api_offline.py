@@ -15,6 +15,7 @@ from passenger_android_core.driver_api.JRYG_driver_api_flow import (
 )
 from passenger_android_core.main_flow import order_flow
 from passenger_android_core.main_flow.order import AndroidOrderBase
+from cases.main_flow_cases.home_tab_fixture import home_normalized
 
 
 ORDER = "26C4L41WECQ2"
@@ -109,12 +110,7 @@ def page_tree(status="包車價的士行程結束", order_no=ORDER):
 
 
 def home_tree():
-    root = ET.Element("XCUIElementTypeApplication", bundleId=E.PASSENGER_BUNDLE_ID)
-    for resource in ("tv_start_address", "rl_destination_layout"):
-        ET.SubElement(root, "XCUIElementTypeStaticText", {
-            "resource-id": PREFIX + resource, "label": "地址", "visible": "true",
-        })
-    return root
+    return home_normalized()
 
 
 def order_subject():

@@ -110,8 +110,8 @@ class TestOrderBase(AndroidBase):
         """返回乘客下单后的目标司机匹配次数；默认平台只下单一次。"""
         return 1
 
-    def _wait_passenger_order_detail(self, tag):
-        """单次恢复订单入口，关闭已识别须知后等待真实司机身份；超时停止。"""
+    def _wait_passenger_order_detail(self, tag, *, allow_home_recovery=True):
+        """等待当前真实司机身份；仅明确允许时恢复首页订单入口。"""
         timeout = (self.order_settings.get("order_validation") or {}).get("state_timeout", 60)
         deadline = time.monotonic() + timeout
         returned_home = False
@@ -127,6 +127,9 @@ class TestOrderBase(AndroidBase):
             if any(keyword in text for text in texts for keyword in
                    (*E.ORDER_CANCELLED_KEYWORDS, *E.PAYMENT_UNCONFIRMED_KEYWORDS)):
                 raise RuntimeError("接单后订单已取消或付款待核对，停止司机流转，不重新下单付款")
+            if not allow_home_recovery:
+                time.sleep(0.5)
+                continue
             if any("未完成" in text and ("訂單" in text or "订单" in text) for text in texts):
                 if opened_entry:
                     raise RuntimeError("进行中订单入口已打开但详情未确认，停止，不重复点击")
@@ -286,11 +289,14 @@ class TestOrderBase(AndroidBase):
                     os.environ.pop("HK_DRIVER_UI_STOP_AFTER", None)
                 else:
                     os.environ["HK_DRIVER_UI_STOP_AFTER"] = previous_stop_after
-            # 接单后切回乘客端核验接单司机
-            self.client.app_activate(E.PASSENGER_BUNDLE_ID)
-            time.sleep(10)
-            # 乘客端切回后可能停在下单首页而非已接单详情页，轮询等待订单详情页出现
-            self._wait_passenger_order_detail(tag)
+            if self._driver_use_ui():
+                self.client.app_activate(E.PASSENGER_BUNDLE_ID)
+                time.sleep(10)
+                self._wait_passenger_order_detail(tag)
+            else:
+                self._assert_passenger_foreground()
+                logger.info("【%s】司机API已接单，留在当前乘客订单页核验姓名和车牌，不返回首页", tag)
+                self._wait_passenger_order_detail(tag, allow_home_recovery=False)
             if self._assigned_driver_matches(tag):
                 if not self._driver_use_ui():
                     order_no = getattr(self, "current_order_no", None)
@@ -894,11 +900,15 @@ class TestOrderBase(AndroidBase):
                 data = api.get_order_list(status="ongoing")
                 if isinstance(data, dict):
                     orders = data.get("data") or data.get("orders") or []
-                    if isinstance(orders, list) and orders:
+                    if isinstance(orders, dict) and orders.get("has_serving_order") is True:
+                        candidate = orders.get("order_no")
+                        if isinstance(candidate, str) and re.fullmatch(r"[A-Z0-9]{12}", candidate):
+                            order_no = candidate
+                    elif isinstance(orders, list) and len(orders) == 1:
                         first = orders[0]
                         order_no = first.get("order_no") or first.get("orderNo") or ""
-                        if order_no:
-                            logger.info("【%s】司机 API：查询到进行中订单 %s", tag, order_no)
+                    if order_no:
+                        logger.info("【%s】司机 API：查询到唯一进行中订单 %s", tag, order_no)
             except Exception as e:
                 logger.warning("【%s】司机 API 查询进行中订单失败: %s", tag, e)
         if not order_no:

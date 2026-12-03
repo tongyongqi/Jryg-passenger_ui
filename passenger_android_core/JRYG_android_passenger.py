@@ -59,15 +59,23 @@ class AndroidPassengerMixin(AndroidLoginMixin):
             return False
         if getattr(self, "_android_charter_notice_acknowledged", False):
             raise RuntimeError("包车用车须知已确认过但仍遮挡，停止，不重复点击")
-        candidates = self.client(resourceId=button.get("resource-id"), text="我知道了").find_elements()
-        if len(candidates) != 1:
-            raise RuntimeError("包车用车须知确认按钮不唯一，停止")
-        bounds = candidates[0].bounds
-        if tuple(float(getattr(bounds, key)) for key in ("x", "y", "width", "height")) != rect(button):
-            raise RuntimeError("包车用车须知按钮位置已变化，禁止点击旧控件")
-        current = self._charter_order_notice_button(self._passenger_root())
-        if current is None or rect(current) != rect(button):
-            raise RuntimeError("包车用车须知已变化，禁止点击旧控件")
+        for attempt in range(3):
+            if attempt:
+                time.sleep(0.5)
+                button = self._charter_order_notice_button(self._passenger_root())
+                if button is None:
+                    return False
+            candidates = self.client(resourceId=button.get("resource-id"), text="我知道了").find_elements()
+            if len(candidates) != 1:
+                raise RuntimeError("包车用车须知确认按钮不唯一，停止")
+            bounds = candidates[0].bounds
+            native_rect = tuple(float(getattr(bounds, key)) for key in ("x", "y", "width", "height"))
+            current = self._charter_order_notice_button(self._passenger_root())
+            if current is not None and rect(current) == rect(button) == native_rect:
+                break
+            logger.info("【%s】包车须知位置未稳定，仅回读等待，不点击：tree=%s native=%s", tag, rect(button), native_rect)
+        else:
+            raise RuntimeError("包车用车须知按钮位置已变化，三次回读未稳定，禁止点击旧控件")
         self._assert_passenger_foreground()
         self._android_charter_notice_acknowledged = True
         candidates[0].click()
@@ -75,11 +83,6 @@ class AndroidPassengerMixin(AndroidLoginMixin):
                    "包车用车须知单次确认后未消失，停止，不重复点击", timeout=10)
         logger.info("【%s】已单次关闭包车用车须知，继续司机身份核验", tag)
         return True
-
-    @staticmethod
-    def _is_passenger_home(root):
-        ids = {node.get("resource-id", "").split("/")[-1] for node in visible_nodes(root)}
-        return "tv_start_address" in ids and bool(ids.intersection(("tv_destination", "rl_destination_layout")))
 
     @staticmethod
     def _home_single_order_card(root, expected_names):
@@ -170,8 +173,11 @@ class AndroidPassengerMixin(AndroidLoginMixin):
         prefix = E.PASSENGER_BUNDLE_ID + ":id/"
         nodes = list(visible_nodes(root))
         groups = [node.get("label") for node in nodes if node.get("resource-id") == prefix + "tv_item_group"]
-        if groups[:2] != ["待支付訂單", "已完成訂單"]:
-            raise RuntimeError("待支付订单分组未完整显示，禁止盲选列表首单")
+        if not groups or groups[0] != "待支付訂單" or groups.count("待支付訂單") != 1:
+            raise RuntimeError("待支付订单分组未确认，禁止盲选列表首单")
+        if any(node.get("resource-id") == prefix + "srl_classics_title"
+               and node.get("label", "").strip() == "正在刷新..." for node in nodes):
+            raise RuntimeError("订单列表仍在刷新，禁止点击旧卡片")
         cards = [node for node in nodes if node.get("resource-id") == prefix + "rl_order_item_layout"
                  and any(child.get("resource-id") == prefix + "tv_type_order"
                          and child.get("label") == "待支付" for child in visible_nodes(node))]
@@ -233,6 +239,19 @@ class AndroidPassengerMixin(AndroidLoginMixin):
             self._android_postpaid_click_once("history", lambda tree: unique(tree, label="我的行程"))
             self._wait(lambda: self._is_passenger_history(self._passenger_root()),
                        "单次打开我的行程后未确认列表", timeout=10)
+        def unpaid_list_ready():
+            current = self._passenger_root()
+            if not self._is_passenger_history(current):
+                raise RuntimeError("等待订单列表时已离开我的行程，停止，不重开入口")
+            nodes = list(visible_nodes(current))
+            if any(node.get("resource-id") == prefix + "srl_classics_title"
+                   and node.get("label", "").strip() == "正在刷新..." for node in nodes):
+                return False
+            return (any(node.get("resource-id") == prefix + "tv_item_group"
+                        and node.get("label") == "待支付訂單" for node in nodes)
+                    and any(node.get("resource-id") == prefix + "rl_order_item_layout" for node in nodes))
+
+        self._wait(unpaid_list_ready, "我的行程未加载待支付订单，停止，不重开卡片或付款", timeout=45)
         end_names = (self.order_settings.get("order_validation") or {}).get("end_names") or [E.DEFAULT_END_ADDRESS]
         self._android_postpaid_click_once("unpaid", lambda tree: self._passenger_unpaid_history_card(tree, end_names))
         self._wait(lambda: any(node.get("resource-id") == prefix + "tv_pay"

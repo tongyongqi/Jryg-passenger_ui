@@ -9,6 +9,7 @@ from passenger_android_core import JRYG_android_ui_elements as E
 from passenger_android_core.JRYG_android_ui import normalized_tree
 from passenger_android_core.main_flow.order import AndroidOrderBase
 from passenger_android_core.main_flow import order_flow
+from cases.main_flow_cases.home_tab_fixture import home_normalized
 
 
 CANCELLED = ["安全中心", "呼叫超時，已自動取消訂單", "附近車輛較少，您可再次嘗試呼叫下單", "重新下單"]
@@ -38,13 +39,7 @@ def subject_for(texts=()):
 
 
 def home_tree():
-    root = ET.Element("XCUIElementTypeApplication", bundleId=E.PASSENGER_BUNDLE_ID)
-    for resource in ("tv_start_address", "tv_destination"):
-        ET.SubElement(root, "XCUIElementTypeStaticText", {
-            "resource-id": E.PASSENGER_BUNDLE_ID + ":id/" + resource,
-            "visible": "true", "label": "地址",
-        })
-    return root
+    return home_normalized()
 
 
 def immediate_wait(predicate, message, **kwargs):

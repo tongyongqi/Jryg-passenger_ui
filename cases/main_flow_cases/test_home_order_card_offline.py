@@ -11,6 +11,7 @@ from passenger_android_core import JRYG_android_ui_elements as E
 from passenger_android_core.JRYG_android_ui import normalized_tree
 from passenger_android_core.main_flow import order_flow
 from passenger_android_core.main_flow.order import AndroidOrderBase
+from cases.main_flow_cases.home_tab_fixture import add_home_tabs
 
 
 PREFIX = E.PASSENGER_BUNDLE_ID + ":id/"
@@ -26,6 +27,7 @@ def node(parent, resource, text="", *, clickable=False):
 
 def home_page(title="您有1筆訂單進行中", destination="去往大潭郊野公園"):
     root = ET.Element("hierarchy")
+    add_home_tabs(root)
     node(root, "tv_start_address", "蟹洞 Crab Cave")
     node(root, "tv_destination", "想要去哪裡？")
     card = node(root, "rl_order_layout", clickable=True)

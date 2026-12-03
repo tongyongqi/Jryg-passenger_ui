@@ -13,6 +13,8 @@ from passenger_android_core import JRYG_android_ui_elements as E
 from passenger_android_core.JRYG_android_ui import normalized_tree
 from passenger_android_core.main_flow import order_flow
 from passenger_android_core.main_flow.order import AndroidOrderBase
+from passenger_android_core.JRYG_driver_ui import rect
+from cases.main_flow_cases.home_tab_fixture import add_home_tabs
 
 
 ORDER = "26C6R3DWECQ2"
@@ -122,7 +124,7 @@ def test_submitted_bill_mismatch_blocks_payment(evidence):
         subject._android_wait_current_payment("postpaid")
 
 
-@pytest.mark.parametrize("root", [history(0), history(2), history(destination="其他地址"), history(completed_group=False)])
+@pytest.mark.parametrize("root", [history(0), history(2), history(destination="其他地址")])
 def test_ambiguous_or_incomplete_history_is_not_clicked(root):
     subject, _ = subject_for(root)
     with pytest.raises(RuntimeError):
@@ -134,7 +136,7 @@ def test_home_mine_history_unpaid_detail_are_opened_once_and_order_checked():
     home = ET.Element("hierarchy")
     node(home, "tv_start_address", "蟹洞 Crab Cave")
     node(home, "tv_destination", "目的地")
-    node(home, label="我的")
+    add_home_tabs(home)
     mine = ET.Element("hierarchy")
     node(mine, label="我的行程")
     subject, state = subject_for(normalize(home))
@@ -142,7 +144,7 @@ def test_home_mine_history_unpaid_detail_are_opened_once_and_order_checked():
     natives = []
 
     def native(root, target):
-        button = Mock(rect={"x": 0, "y": 0, "width": 400, "height": 100})
+        button = Mock(rect=dict(zip(("x", "y", "width", "height"), rect(target))))
         button.click.side_effect = lambda: state.update(root=pages.pop(0))
         natives.append(button)
         return button

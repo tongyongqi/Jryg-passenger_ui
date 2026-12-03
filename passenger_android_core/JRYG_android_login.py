@@ -51,6 +51,53 @@ class AndroidLoginMixin:
         visit(root)
         return result
 
+    @staticmethod
+    def _is_passenger_home(root):
+        """仅按实测底栏三项及当前首页动画样式识别，不依赖起终点。"""
+        from .JRYG_android_ui import normalized_tree
+        from .JRYG_driver_ui import rect
+
+        if root.tag == "hierarchy":
+            root = normalized_tree(ET.tostring(root, encoding="unicode"), E.PASSENGER_BUNDLE_ID)
+        nodes = []
+
+        def visit(node, parent_visible=True):
+            visible = parent_visible and node.get("visible") == "true" and node.get("enabled", "true") == "true"
+            if visible:
+                nodes.append(node)
+            for child in node:
+                visit(child, visible)
+
+        visit(root)
+        prefix = E.PASSENGER_BUNDLE_ID + ":id/"
+        bars = [node for node in nodes if node.get("resource-id") == prefix + "home_tab_bar"]
+        if len(bars) != 1:
+            return False
+        bar = bars[0]
+        bx, by, bw, bh = rect(bar)
+        regions = [rect(node) for node in nodes if rect(node)[2] > 0 and rect(node)[3] > 0]
+        if not regions or bw <= 0 or bh <= 0:
+            return False
+        top = min(region[1] for region in regions)
+        bottom = max(region[1] + region[3] for region in regions)
+        if by <= (top + bottom) / 2:
+            return False
+        tabs = list(bar)
+        if len(tabs) != 3 or any(tab not in nodes or tab.get("clickable") != "true" for tab in tabs):
+            return False
+        last_right = bx
+        for tab in tabs:
+            x, y, width, height = rect(tab)
+            if (width <= 0 or height <= 0 or x < last_right or x < bx or x + width > bx + bw
+                    or y < by or y + height > by + bh):
+                return False
+            last_right = x + width
+        home = [node for node in tabs[0].iter() if node in nodes
+                and node.get("resource-id") == prefix + "lottie_view_home" and rect(node)[2] > 0 and rect(node)[3] > 0]
+        labels = [[(node.get("label") or "").strip() for node in tab.iter() if node in nodes
+                   and node.get("resource-id") == prefix + "txt_name"] for tab in tabs]
+        return len(home) == 1 and labels == [[], ["優惠券"], ["我的"]]
+
     def _login_snapshot(self):
         """截取登录页快照，校验前台包并返回页面分类结果与页面树根节点。"""
         driver = self.client.driver
@@ -109,6 +156,14 @@ class AndroidLoginMixin:
         cancelled = texts.intersection({"取消訂單", "取消订单"})
         if len(status) == len(orders) == len(pay) == len(backs) == 1 and not cancelled:
             return "terminal_unpaid"
+        cancelled_status = [node for node in nodes
+                            if node.get("resource-id") == E.PASSENGER_BUNDLE_ID + ":id/tv_status_name"
+                            and (node.get("text") or node.get("content-desc") or "").strip()
+                            in ("訂單已取消", "订单已取消")]
+        order_labels = [node for node in nodes
+                        if node.get("resource-id") == E.PASSENGER_BUNDLE_ID + ":id/tv_order_no"]
+        if len(cancelled_status) == len(order_labels) == len(orders) == len(backs) == 1 and not pay and not cancelled:
+            return "terminal_cancelled"
         if any(any(keyword in text for keyword in ("確認支付", "确认支付", "費用明細", "费用明细",
                                                    "取消訂單", "取消订单", "未完成訂單", "未完成订单",
                                                    "Verify & Proceed", "Pay Now")) for text in texts):
@@ -125,7 +180,7 @@ class AndroidLoginMixin:
         if texts.intersection(("確認呼叫", "确认呼叫")) and (
                 "tv_start_address" in ids or {"rv_car_list", "btn_call", "iv_arrow_back"}.issubset(ids)):
             return "route"
-        if "tv_start_address" in ids or ("我的" in texts and texts.intersection(self.HOME_LABELS)):
+        if package == E.PASSENGER_BUNDLE_ID and self._is_passenger_home(root):
             return "home"
         if any("取消次數已達上限" in text or "取消次数已达上限" in text for text in texts):
             return "cancel_limit_dialog"
@@ -370,6 +425,16 @@ class AndroidLoginMixin:
             if page in ("home", "route", "business", "terminal_unpaid") and verified:
                 if target == "current" or page == "home":
                     return AndroidLoginResult(True, page, authenticated)
+            if page == "terminal_cancelled":
+                if target != "home" or getattr(self, "_call_submission_started", False) or getattr(
+                        self, "_prepayment_submission_started", False):
+                    raise RuntimeError("安卓当前已取消订单不可作为首页，本次提交或退款需核对，不重下单或支付")
+                if ("terminal_cancelled_back",) in acted:
+                    raise RuntimeError("安卓已取消详情页单次返回未确认，未重复返回、下单或支付")
+                acted.add(("terminal_cancelled_back",))
+                self._login_native(root, self._login_find(root, ids=("iv_arrow_back",))).click()
+                time.sleep(0.5)
+                continue
             if page == "terminal_unpaid" and target == "home":
                 if ("terminal_unpaid_back",) in acted:
                     raise RuntimeError("安卓遗留未支付页单次返回未确认，未重复返回、取消或支付")
