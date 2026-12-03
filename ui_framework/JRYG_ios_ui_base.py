@@ -665,14 +665,14 @@ class iOSBase(HKIOSPaymentMixin):
 
     @staticmethod
     def _ios_start_address(address):
-        """将起点地址规范化为香港日本人学校（唯一允许的起点）。"""
+        """将起点规范化为当前指定的唯一 POI。"""
         if not isinstance(address, str) or address.strip() not in E.START_ADDRESS_NAMES:
-            raise AssertionError("起点仅允许香港日本人学校，禁止使用其他地址或站点出口")
+            raise AssertionError(f"起点仅允许{E.DEFAULT_START_ADDRESS}，禁止使用其他地址或站点出口")
         return E.DEFAULT_START_ADDRESS
 
     @staticmethod
     def _ios_keyboard_search_node(root):
-        """嵌套键盘节点只遍历一次；同区域父子Button/Key视为同一动作，独立按钮仍拒绝。"""
+        """合并同区域父子或一对一并列Button/Key别名，独立搜索目标仍拒绝。"""
         parents = {child: parent for parent in root.iter() for child in parent}
         candidates = []
         for node in root.iter():
@@ -690,21 +690,34 @@ class iOSBase(HKIOSPaymentMixin):
                 ancestor = parents.get(ancestor)
             if ancestor is None and in_keyboard:
                 candidates.append(node)
+        def same_bounds(first, second):
+            try:
+                first_bounds = tuple(float(first.get(key)) for key in ("x", "y", "width", "height"))
+                second_bounds = tuple(float(second.get(key)) for key in ("x", "y", "width", "height"))
+            except (TypeError, ValueError):
+                return False
+            return (all(bounds[2] > 0 and bounds[3] > 0 for bounds in (first_bounds, second_bounds))
+                    and all(abs(a - b) <= 1 for a, b in zip(first_bounds, second_bounds)))
+
         aliases = set()
         for node in candidates:
             descendants = [child for child in node.iter() if child is not node and child in candidates]
-            if len(descendants) != 1 or descendants[0].tag == node.tag:
+            if len(descendants) == 1 and descendants[0].tag != node.tag and same_bounds(node, descendants[0]):
+                aliases.add(descendants[0])
+        targets = [node for node in candidates if node not in aliases]
+        for button in targets:
+            if button.tag != "XCUIElementTypeButton":
                 continue
-            child = descendants[0]
-            try:
-                bounds = tuple(float(node.get(key)) for key in ("x", "y", "width", "height"))
-                child_bounds = tuple(float(child.get(key)) for key in ("x", "y", "width", "height"))
-            except (TypeError, ValueError):
+            keys = [node for node in targets if node.tag == "XCUIElementTypeKey"
+                    and parents.get(node) is parents.get(button) and same_bounds(button, node)]
+            if len(keys) != 1:
                 continue
-            if (bounds[2] > 0 and bounds[3] > 0
-                    and all(abs(first - second) <= 1 for first, second in zip(bounds, child_bounds))):
-                aliases.add(child)
-        buttons = [node for node in candidates if node not in aliases]
+            key = keys[0]
+            matching_buttons = [node for node in targets if node.tag == "XCUIElementTypeButton"
+                                and parents.get(node) is parents.get(key) and same_bounds(node, key)]
+            if len(matching_buttons) == 1:
+                aliases.add(key)
+        buttons = [node for node in targets if node not in aliases]
         if len(buttons) > 1:
             raise AssertionError(f"键盘搜索按钮不唯一（{len(buttons)}个独立目标），未提交搜索")
         return buttons[0] if buttons else None
@@ -796,7 +809,8 @@ class iOSBase(HKIOSPaymentMixin):
                         fuzzy_matches.append((cell, node))
         exact_matches = list(dict.fromkeys(exact_matches))
         fuzzy_matches = list(dict.fromkeys(fuzzy_matches))
-        matches = exact_matches or fuzzy_matches
+        strict_destination = not is_start and key == iOSBase._ios_address_text_key(E.DEFAULT_END_ADDRESS)
+        matches = exact_matches if strict_destination else exact_matches or fuzzy_matches
         if not matches:
             return None
         matches.sort(key=lambda pair: float(pair[0].get("y", "9999")))

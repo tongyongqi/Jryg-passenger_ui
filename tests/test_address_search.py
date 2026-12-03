@@ -22,6 +22,7 @@ class AddressClient:
         self.search_enabled = True
         self.nested_keyboard = False
         self.nested_search_key = False
+        self.sibling_search_key = False
         self.bad_value = False
         self.clear_fails = False
         self.stay_on_search = False
@@ -32,8 +33,8 @@ class AddressClient:
         self.wrong_field = False
         self.duplicate_field = False
         self.field_enabled = True
-        self.actual_start = "香港日本人學校"
-        self.actual_end = "銅鑼灣地鐵站"
+        self.actual_start = "蟹洞"
+        self.actual_end = "大潭郊野公園"
         self.source = Mock(side_effect=self.xml)
         self.send_keys = Mock(side_effect=AssertionError("禁止向未知焦点发送地址"))
         self.click = Mock(side_effect=AssertionError("禁止固定坐标选址"))
@@ -55,7 +56,7 @@ class AddressClient:
             self.polls += int(self.submitted)
             if self.submitted and self.polls >= self.delay:
                 labels = self.result_labels if self.result_labels is not None else [
-                    "香港日本人學校" if start else "銅鑼灣地鐵站"]
+                    "蟹洞" if start else "大潭郊野公園"]
             else:
                 labels = [E.DEFAULT_START_ADDRESS if start else "大新大廈", "大家樂"]
             for label in labels:
@@ -71,6 +72,9 @@ class AddressClient:
                                        x="285", y="730", width="100", height="40")
                 if self.nested_search_key:
                     ET.SubElement(button, "XCUIElementTypeKey", label=label, name="keyboard_search",
+                                  visible="true", enabled="true", x="285", y="730", width="100", height="40")
+                if self.sibling_search_key:
+                    ET.SubElement(keyboard, "XCUIElementTypeKey", label=label, name="keyboard_search",
                                   visible="true", enabled="true", x="285", y="730", width="100", height="40")
             ET.SubElement(keyboard, "XCUIElementTypeButton", label="Done", name="done", visible="true", enabled="true")
             prediction = ET.SubElement(keyboard, "XCUIElementTypeCell", visible="true", enabled="true")
@@ -167,12 +171,12 @@ def test_real_address_methods_input_start_then_search_then_end(flow):
     assert flow.client.events == [
         ("open", "start"), ("focus", "start"), ("clear", "start"),
         ("input", "start", E.DEFAULT_START_ADDRESS), ("search", "start"),
-        ("select", "start", "香港日本人學校"),
+        ("select", "start", "蟹洞"),
         ("open", "end"), ("focus", "end"), ("clear", "end"),
         ("input", "end", E.DEFAULT_END_ADDRESS), ("search", "end"),
-        ("select", "end", "銅鑼灣地鐵站"),
+        ("select", "end", "大潭郊野公園"),
     ]
-    assert flow._ios_call_route_key == ("香港日本人學校", "銅鑼灣地鐵站")
+    assert flow._ios_call_route_key == ("蟹洞", "大潭郊野公園")
     flow.client.send_keys.assert_not_called()
     flow.client.click.assert_not_called()
 
@@ -189,19 +193,19 @@ def test_launch_and_login_precede_real_start_and_destination_search(flow, monkey
     assert [event[1] for event in flow.client.events if event[0] == "input"] == ["start", "end"]
 
 
-@pytest.mark.parametrize("start_name", ["香港日本人学校", "香港日本人學校"])
+@pytest.mark.parametrize("start_name", ["蟹洞", "蟹洞 Crab Cave", "Crab Cave"])
 def test_only_approved_start_input_uses_single_query_and_keyboard_search(flow, start_name):
     # 起点仅允许单次查询和键盘搜索
     flow._ios_configure_addresses("offline", start_name, E.DEFAULT_END_ADDRESS)
-    assert ("input", "start", "香港日本人学校") in flow.client.events
+    assert ("input", "start", "蟹洞") in flow.client.events
     assert flow.client.events.index(("search", "start")) < flow.client.events.index(("open", "end"))
-    assert flow._ios_call_route_key == ("香港日本人學校", "銅鑼灣地鐵站")
+    assert flow._ios_call_route_key == ("蟹洞", "大潭郊野公園")
 
 
-@pytest.mark.parametrize("address", ["北角", "铜锣湾地铁站", "铜锣湾地铁站D2出口", "中環", "", None])
+@pytest.mark.parametrize("address", ["北角", "大潭郊野公園", "大潭郊野公園D2出口", "中環", "", None])
 @pytest.mark.parametrize("entry", ["search", "query", "select", "configure", "launch", "re_setup"])
 def test_other_start_addresses_are_rejected_before_any_ui_action(flow, address, entry):
-    # 非香港日本人学校起点地址在任何 UI 操作前即被拒绝
+    # 非蟹洞起点地址在任何 UI 操作前即被拒绝
     from ui_framework.JRYG_order_flow import TestOrderBase
 
     if entry == "search":
@@ -216,7 +220,7 @@ def test_other_start_addresses_are_rejected_before_any_ui_action(flow, address, 
         action = lambda: flow._ios_launch_setup_and_addresses("offline", address, E.DEFAULT_END_ADDRESS)
     else:
         action = lambda: TestOrderBase._ios_re_setup_from_current_page(flow, "offline", address, E.DEFAULT_END_ADDRESS)
-    with pytest.raises(AssertionError, match="起点仅允许香港日本人学校"):
+    with pytest.raises(AssertionError, match="起点仅允许蟹洞"):
         action()
     assert flow.client.events == []
     flow.client.source.assert_not_called()
@@ -274,6 +278,61 @@ def test_nested_keyboard_and_button_key_alias_submit_once(flow, nested_keyboard,
     flow.monitor.capture.assert_not_called()
 
 
+@pytest.mark.parametrize("nested_keyboard", [False, True])
+def test_sibling_search_key_and_button_submit_each_address_once(flow, nested_keyboard):
+    flow.client.nested_keyboard = nested_keyboard
+    flow.client.sibling_search_key = True
+    flow._ios_configure_addresses("offline", E.DEFAULT_START_ADDRESS, E.DEFAULT_END_ADDRESS)
+    assert [event for event in flow.client.events if event[0] == "search"] == [
+        ("search", "start"), ("search", "end")]
+    assert flow._ios_call_route_key == ("蟹洞", "大潭郊野公園")
+    flow.monitor.capture.assert_not_called()
+    flow.client.click.assert_not_called()
+
+
+@pytest.mark.parametrize("button_first", [False, True])
+@pytest.mark.parametrize("offset", [0, 1])
+def test_real_nine_key_keyboard_alias_prefers_button(button_first, offset):
+    root = ET.Element("XCUIElementTypeApplication", bundleId=E.PASSENGER_BUNDLE_ID)
+    keyboard = ET.SubElement(root, "XCUIElementTypeKeyboard", visible="true", enabled="true")
+    layout = ET.SubElement(keyboard, "XCUIElementTypeOther", name="UIKeyboardLayoutStar Preview",
+                           visible="true", enabled="true")
+    attrs = dict(label="搜索", visible="true", enabled="true", x="314", y="669", width="79", height="108")
+    nodes = {}
+    for tag, name in ([("XCUIElementTypeButton", "Search"), ("XCUIElementTypeKey", "搜索")]
+                      if button_first else [("XCUIElementTypeKey", "搜索"), ("XCUIElementTypeButton", "Search")]):
+        nodes[tag] = ET.SubElement(layout, tag, name=name, **attrs)
+    nodes["XCUIElementTypeKey"].set("x", str(314 + offset))
+    assert iOSBase._ios_keyboard_search_node(root) is nodes["XCUIElementTypeButton"]
+
+
+@pytest.mark.parametrize("fault", ["different_bounds", "missing_bounds", "invalid_bounds", "zero_size",
+                                  "nonfinite_bounds", "two_keys", "two_buttons", "same_type", "different_parent"])
+def test_sibling_search_nodes_without_unique_alias_remain_ambiguous(fault):
+    root = ET.Element("root")
+    keyboard = ET.SubElement(root, "XCUIElementTypeKeyboard", visible="true")
+    layout = ET.SubElement(keyboard, "XCUIElementTypeOther", visible="true", enabled="true")
+    attrs = dict(label="搜索", visible="true", enabled="true", x="314", y="669", width="79", height="108")
+    ET.SubElement(layout, "XCUIElementTypeButton", name="Search", **attrs)
+    parent = ET.SubElement(keyboard, "XCUIElementTypeOther", visible="true") if fault == "different_parent" else layout
+    key = ET.SubElement(parent, "XCUIElementTypeButton" if fault == "same_type" else "XCUIElementTypeKey",
+                        name="搜索", **attrs)
+    if fault == "different_bounds":
+        key.set("x", "20")
+    elif fault == "missing_bounds":
+        del key.attrib["width"]
+    elif fault == "invalid_bounds":
+        key.set("x", "bad")
+    elif fault == "zero_size":
+        key.set("height", "0")
+    elif fault == "nonfinite_bounds":
+        key.set("width", "inf")
+    elif fault in ("two_keys", "two_buttons"):
+        ET.SubElement(layout, "XCUIElementTypeKey" if fault == "two_keys" else "XCUIElementTypeButton", **attrs)
+    with pytest.raises(AssertionError, match="不唯一"):
+        iOSBase._ios_keyboard_search_node(root)
+
+
 def test_independent_search_buttons_remain_ambiguous_and_capture_tree(flow):
     flow.client.enter("end")
     flow.client.search_labels = ["搜索", "Search"]
@@ -323,7 +382,7 @@ def test_unrelated_result_cannot_be_selected(flow, labels):
 
 def test_duplicate_exact_result_selects_first(flow):
     """同名精确结果出现在多个Cell时，选App排序的第一个，不报错。"""
-    flow.client.result_labels = ["銅鑼灣地鐵站", "銅鑼灣地鐵站"]
+    flow.client.result_labels = ["大潭郊野公園", "大潭郊野公園"]
     flow._ios_search_address(False, E.DEFAULT_END_ADDRESS)
     assert any(event[0] == "select" for event in flow.client.events)
 
@@ -355,8 +414,8 @@ def test_start_failure_prevents_opening_destination(flow):
 
 
 @pytest.mark.parametrize("actual_start,actual_end", [
-    ("北角地鐵站", "銅鑼灣地鐵站"), ("中環", "銅鑼灣地鐵站"),
-    ("香港日本人學校", "大新大廈"), ("铜锣湾地铁站D2出口", "大新大廈"),
+    ("北角地鐵站", "大潭郊野公園"), ("中環", "大潭郊野公園"),
+    ("蟹洞", "大新大廈"), ("大潭郊野公園D2出口", "大新大廈"),
 ])
 def test_route_addresses_must_match_request(flow, actual_start, actual_end):
     # 实际路线必须与请求地址匹配
@@ -380,11 +439,11 @@ def test_hidden_disabled_and_keyboard_results_are_excluded(visible, enabled, key
     root = ET.Element("XCUIElementTypeApplication", bundleId=E.PASSENGER_BUNDLE_ID)
     parent = ET.SubElement(root, "XCUIElementTypeKeyboard") if keyboard else root
     cell = ET.SubElement(parent, "XCUIElementTypeCell", visible=str(visible).lower(), enabled=str(enabled).lower())
-    ET.SubElement(cell, "XCUIElementTypeStaticText", label="銅鑼灣地鐵站", visible="true")
+    ET.SubElement(cell, "XCUIElementTypeStaticText", label="大潭郊野公園", visible="true")
     assert iOSBase._ios_address_result_node(root, E.DEFAULT_END_ADDRESS) is None
 
 
-@pytest.mark.parametrize("label", ["香港日本人學校(中學部)", "香港日本人學校小學部", "北角地鐵站", "(香港日本人學校)"])
+@pytest.mark.parametrize("label", ["蟹洞(中學部)", "蟹洞小學部", "北角地鐵站", "(蟹洞)"])
 def test_station_exit_or_similar_name_is_not_the_only_start(label):
     # 相似名称不作为唯一起点
     root = ET.Element("XCUIElementTypeApplication", bundleId=E.PASSENGER_BUNDLE_ID)
@@ -394,8 +453,8 @@ def test_station_exit_or_similar_name_is_not_the_only_start(label):
     assert iOSBase._ios_address_result_node(root, E.DEFAULT_START_ADDRESS, is_start=True) is None
 
 
-@pytest.mark.parametrize("label", ["香港日本人学校", "香港日本人學校"])
-def test_start_result_only_accepts_exact_simplified_or_traditional_name(label):
+@pytest.mark.parametrize("label", ["蟹洞", "蟹洞 Crab Cave", "Crab Cave"])
+def test_start_result_only_accepts_exact_confirmed_names(label):
     # 起点结果只接受简繁精确名称
     root = ET.Element("XCUIElementTypeApplication", bundleId=E.PASSENGER_BUNDLE_ID)
     cell = ET.SubElement(root, "XCUIElementTypeCell", visible="true", enabled="true")
@@ -408,23 +467,21 @@ def test_multiple_start_results_selects_first_by_y():
     root = ET.Element("XCUIElementTypeApplication", bundleId=E.PASSENGER_BUNDLE_ID)
     cell0 = ET.SubElement(root, "XCUIElementTypeCell", visible="true", enabled="true", y="131")
     ET.SubElement(cell0, "XCUIElementTypeStaticText", label="香港特別行政區東區寶馬山", visible="true")
-    target0 = ET.SubElement(cell0, "XCUIElementTypeStaticText", label="香港日本人學校", visible="true")
+    target0 = ET.SubElement(cell0, "XCUIElementTypeStaticText", label="蟹洞", visible="true")
     cell1 = ET.SubElement(root, "XCUIElementTypeCell", visible="true", enabled="true", y="200")
-    ET.SubElement(cell1, "XCUIElementTypeStaticText", label="香港日本人學校(中學部)", visible="true")
+    ET.SubElement(cell1, "XCUIElementTypeStaticText", label="蟹洞(中學部)", visible="true")
     cell2 = ET.SubElement(root, "XCUIElementTypeCell", visible="true", enabled="true", y="401")
     ET.SubElement(cell2, "XCUIElementTypeStaticText", label="香港特別行政區東區寶馬山學校路", visible="true")
-    ET.SubElement(cell2, "XCUIElementTypeStaticText", label="香港日本人學校", visible="true")
+    ET.SubElement(cell2, "XCUIElementTypeStaticText", label="蟹洞", visible="true")
     node = iOSBase._ios_address_result_node(root, E.DEFAULT_START_ADDRESS, is_start=True)
     assert node is target0
 
 
-def test_end_station_exit_fuzzy_match():
-    """搜索"铜锣湾地铁站"无精确匹配时，模糊匹配含出口的扩展结果。"""
+def test_destination_rejects_fuzzy_extended_result():
     root = ET.Element("XCUIElementTypeApplication", bundleId=E.PASSENGER_BUNDLE_ID)
     cell0 = ET.SubElement(root, "XCUIElementTypeCell", visible="true", enabled="true", y="131")
-    target0 = ET.SubElement(cell0, "XCUIElementTypeStaticText", label="銅鑼灣地鐵站D2出口", visible="true")
-    node = iOSBase._ios_address_result_node(root, E.DEFAULT_END_ADDRESS)
-    assert node is target0
+    ET.SubElement(cell0, "XCUIElementTypeStaticText", label="大潭郊野公園燒烤場", visible="true")
+    assert iOSBase._ios_address_result_node(root, E.DEFAULT_END_ADDRESS) is None
 
 
 def test_route_accepts_start_prefix():
@@ -432,12 +489,12 @@ def test_route_accepts_start_prefix():
     parents = {child: parent for parent in root.iter() for child in parent}
     start_row = ET.SubElement(root, "XCUIElementTypeOther", visible="true", enabled="true")
     ET.SubElement(start_row, "XCUIElementTypeImage", name="slm_icon_anno_start", visible="true")
-    ET.SubElement(start_row, "XCUIElementTypeStaticText", label="香港日本人学校", visible="true")
+    ET.SubElement(start_row, "XCUIElementTypeStaticText", label="蟹洞", visible="true")
     end_row = ET.SubElement(root, "XCUIElementTypeOther", visible="true", enabled="true")
     ET.SubElement(end_row, "XCUIElementTypeImage", name="slm_icon_anno_end", visible="true")
-    ET.SubElement(end_row, "XCUIElementTypeStaticText", label="铜锣湾地铁站", visible="true")
+    ET.SubElement(end_row, "XCUIElementTypeStaticText", label="大潭郊野公園", visible="true")
     route = iOSBase._ios_estimate_route_identity(root)
-    assert route == ("香港日本人学校", "铜锣湾地铁站")
+    assert route == ("蟹洞", "大潭郊野公園")
     assert route[0].startswith(E.START_ROUTE_PREFIXES[0])
 
 
@@ -447,12 +504,12 @@ def test_route_reads_hidden_map_annotations_when_estimate_panel_open():
     container = ET.SubElement(root, "XCUIElementTypeOther", name="maannotationcontainer", visible="true")
     start_view = ET.SubElement(container, "XCUIElementTypeOther", name="maannotationview", visible="false")
     ET.SubElement(start_view, "XCUIElementTypeImage", name="slm_icon_anno_start", visible="false")
-    ET.SubElement(start_view, "XCUIElementTypeStaticText", label="香港日本人學校", visible="true")
+    ET.SubElement(start_view, "XCUIElementTypeStaticText", label="蟹洞", visible="true")
     end_view = ET.SubElement(container, "XCUIElementTypeOther", name="maannotationview", visible="false")
     ET.SubElement(end_view, "XCUIElementTypeImage", name="slm_icon_anno_end", visible="false")
-    ET.SubElement(end_view, "XCUIElementTypeStaticText", label="銅鑼灣地鐵站", visible="false")
+    ET.SubElement(end_view, "XCUIElementTypeStaticText", label="大潭郊野公園", visible="false")
     route = iOSBase._ios_estimate_route_identity(root)
-    assert route == ("香港日本人學校", "銅鑼灣地鐵站")
+    assert route == ("蟹洞", "大潭郊野公園")
     assert route[0] in E.START_ADDRESS_NAMES
     assert iOSBase._ios_address_text_key(route[1]) == iOSBase._ios_address_text_key(E.DEFAULT_END_ADDRESS)
 
@@ -461,9 +518,11 @@ def test_other_start_constants_and_special_search_are_removed():
     # 其他起点常量和特殊搜索已移除
     from ui_framework.JRYG_config import SETTINGS
 
-    assert E.DEFAULT_START_ADDRESS == "香港日本人学校"
-    assert E.START_ADDRESS_NAMES == ("香港日本人学校", "香港日本人學校")
-    assert SETTINGS["order_validation"]["start_names"] == ["香港日本人学校", "香港日本人學校"]
+    assert E.DEFAULT_START_ADDRESS == "蟹洞"
+    assert E.START_ADDRESS_NAMES == ("蟹洞", "蟹洞 Crab Cave", "Crab Cave")
+    assert SETTINGS["order_validation"]["start_names"] == ["蟹洞", "蟹洞 Crab Cave", "Crab Cave"]
+    assert E.DEFAULT_END_ADDRESS == "大潭郊野公園"
+    assert E.FALLBACK_END_ADDRESSES == []
     assert not hasattr(E, "BOOKING_START_ADDRESS")
     assert not any(name.startswith("NORTH_POINT_") for name in vars(E))
     assert not hasattr(iOSBase, "_ios_north_point_exit")

@@ -76,6 +76,66 @@ class IOSPage:
                    for node in self.nodes)
 
     @property
+    def departure_notice_button(self):
+        """只识别乘客 App 内已知行程说明及唯一可见确认按钮。"""
+        if self.root.get("bundleId") != "com.sunlightmobility.client" or self.has_type("Alert"):
+            return None
+        parents = {child: parent for parent in self.root.iter() for child in parent}
+
+        def available(node):
+            while node is not None:
+                if node.get("visible") == "false" or node.get("enabled") == "false":
+                    return False
+                node = parents.get(node)
+            return True
+
+        buttons = []
+        for node in self.root.iter():
+            if (not node.tag.endswith("Button") or node.get("visible") != "true" or not available(node)
+                    or not any(node.get(key) == "我知道了，準備出發" for key in ("label", "name"))):
+                continue
+            parent = parents.get(node)
+            if parent is None:
+                continue
+            texts = [child.get(key, "") for child in parent.iter() if available(child)
+                     for key in ("label", "name", "value")]
+            if "溫馨提示" not in texts or not any(
+                    all(word in text for word in ("隧道費", "指定路線", "全程費用")) for text in texts):
+                continue
+            try:
+                x, y, width, height = (float(node.get(key)) for key in ("x", "y", "width", "height"))
+                screen_width, screen_height = float(self.root.get("width")), float(self.root.get("height"))
+            except (TypeError, ValueError):
+                continue
+            if (0 <= x < x + width <= screen_width < float("inf")
+                    and 0 <= y < y + height <= screen_height < float("inf")):
+                buttons.append(node)
+        return buttons[0] if len(buttons) == 1 else None
+
+    @property
+    def driver_info(self):
+        """读取订单页展示的车牌和师傅称呼，不与固定司机身份比较。"""
+        if (self.has_type("Alert") or self.departure_notice_button is not None
+                or not self.has("聯繫司機", "聯絡司機", "联系司机")):
+            return None
+        texts = []
+
+        def visible_texts(node):
+            if node.get("visible", "true") == "false":
+                return
+            if node.tag.endswith(("StaticText", "Button")) or node.get("type", "").endswith(("StaticText", "Button")):
+                texts.extend(node.get(key, "").strip() for key in ("label", "name", "value"))
+            for child in node:
+                visible_texts(child)
+
+        visible_texts(self.root)
+        plate = next((match.group(1).replace(" ", "").upper() for text in texts
+                      for match in [re.fullmatch(r"([A-Za-z]{1,2}\s*\d{1,4})(?:\s*[·•・]\s*[^\n]+)?", text)]
+                      if match), None)
+        name = next((text for text in texts if re.fullmatch(r"[^\n]{1,30}(?:師傅|师傅)", text)), None)
+        return {"plate": plate, "name": name} if plate and name else None
+
+    @property
     def accounts(self):
         """提取页面上的脱敏账号文本，如 ******1727 或 8 位数字。"""
         return [text for text in self.texts if re.fullmatch(r"\d*\*{2,}\d{2,4}|\d{8}", text)]
@@ -100,6 +160,8 @@ class IOSPage:
         # 系统级弹窗优先
         if self.has_type("Alert"):
             return "permission_dialog"
+        if self.departure_notice_button is not None:
+            return "departure_notice"
         # 登录页元素优先（登录页也可能含有 icon hd gb，不能误判为活动弹窗）
         if self.has("取得驗證碼", "获取验证码", "獲取驗證碼", "請輸入手機號", "请输入手机号"):
             return "login_phone_input"

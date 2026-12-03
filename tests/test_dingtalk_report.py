@@ -34,10 +34,11 @@ def successful_summary_file(summary_file):
 
 
 @pytest.fixture(autouse=True)
-def offline(monkeypatch):
+def offline(tmp_path, monkeypatch):
     for key in ("HK_IOS_DINGTALK_WEBHOOK", "HK_IOS_DINGTALK_SECRET", "HK_IOS_DINGTALK_ENABLED",
                 "HK_IOS_SCHEDULE_NOTIFICATION_MARKER"):
         monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("HK_IOS_SCHEDULE_NOTIFICATION_MARKER", str(tmp_path / "notification.json"))
     monkeypatch.setattr(report.subprocess, "run", Mock(side_effect=AssertionError("禁止访问真实钥匙串")))
     monkeypatch.setattr(report.requests, "Session", Mock(side_effect=AssertionError("禁止发送真实群消息")))
 

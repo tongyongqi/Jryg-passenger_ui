@@ -204,15 +204,13 @@ COUPON_FALLBACK_COORD = (0.85, 0.8)
 COUPON_TARGET_TEXTS = ["100元优惠卷", "100元优惠券", "100", "100元"]
 
 # ==================== 测试数据 ====================
-# 唯一起点为香港日本人学校；港版页面兼容繁体名称，终点为铜锣湾地铁站。
-DEFAULT_START_ADDRESS = "香港日本人学校"
-START_ADDRESS_NAMES = (DEFAULT_START_ADDRESS, "香港日本人學校")
-# App 搜索"香港日本人学校"匹配宝马山校址
-START_ROUTE_PREFIXES = ("香港日本人学校", "香港日本人學校")
-DEFAULT_END_ADDRESS = "铜锣湾地铁站"
+# 指定路线只选择精确 POI，不自动切换其他起终点。
+DEFAULT_START_ADDRESS = "蟹洞"
+START_ADDRESS_NAMES = (DEFAULT_START_ADDRESS, "蟹洞 Crab Cave", "Crab Cave")
+START_ROUTE_PREFIXES = START_ADDRESS_NAMES
+DEFAULT_END_ADDRESS = "大潭郊野公園"
 
-# 距离太近时的备选终点（按优先级排列，依次切换直到下单成功）
-FALLBACK_END_ADDRESSES = ["銅鑼灣", "中環", "尖沙咀"]
+FALLBACK_END_ADDRESSES = []
 
 # 距离太近提示关键词（简繁体混合）
 DISTANCE_TOO_CLOSE_KEYWORDS = ["距離太近", "距离太近", "太近", "距离过近", "距離過近"]

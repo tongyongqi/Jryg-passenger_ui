@@ -29,7 +29,7 @@ def offline(monkeypatch):
 @pytest.fixture
 def sandbox(tmp_path, monkeypatch):
     monkeypatch.setattr(scheduled, "REPORT_DIR", tmp_path)
-    monkeypatch.setattr(scheduled, "datetime", SimpleNamespace(now=lambda: datetime(2026, 12, 3, 6, 0)))
+    monkeypatch.setattr(scheduled, "datetime", SimpleNamespace(now=lambda: datetime(2026, 12, 3, 9, 50)))
     python = tmp_path / "python"
     python.write_text("test-only")
     python.chmod(0o700)
@@ -133,10 +133,63 @@ def test_disabled_start_failure_never_sends_and_restores_environment(sandbox, mo
 
 
 @pytest.mark.parametrize("exit_code", [0, 1])
-def test_running_retry_never_notifies_as_final(tmp_path, exit_code):
+def test_running_retry_never_notifies_as_final(tmp_path, monkeypatch, exit_code):
+    monkeypatch.setenv("HK_IOS_SCHEDULE_NOTIFICATION_MARKER", str(tmp_path / "notification.json"))
     path = final_summary(tmp_path / "batch_result.json", "passed" if exit_code == 0 else "failed", exit_code)
     value = json.loads(path.read_text())
     value["cases"][0]["attempts"] = [{"status": "running"}]
     path.write_text(json.dumps(value))
     assert report.notify_batch(path) == {"status": "skipped", "reason": "batch_not_final"}
     report.send_report.assert_not_called()
+
+
+@pytest.mark.parametrize("enabled", [None, "1", "0"])
+@pytest.mark.parametrize("status,exit_code", [("passed", 0), ("failed", 1), ("interrupted", 143)])
+def test_manual_execution_never_sends_even_if_enabled(tmp_path, monkeypatch, capsys, enabled, status, exit_code):
+    if enabled is not None:
+        monkeypatch.setenv("HK_IOS_DINGTALK_ENABLED", enabled)
+    path = final_summary(tmp_path / "batch_result.json", status, exit_code)
+    expected = {"status": "disabled", "reason": "manual_execution"}
+    assert report.notify_batch(path) == expected
+    assert json.loads(path.with_name("dingtalk_result.json").read_text()) == expected
+    report.send_report.assert_not_called()
+    report.robot_credentials.assert_not_called()
+    report.requests.Session.assert_not_called()
+    assert "手动运行不发送，仅定时任务发送" in capsys.readouterr().out
+
+
+def test_manual_parent_batch_does_not_send_success_report(tmp_path, monkeypatch):
+    from runners import JRYG_run_main_ios as runner
+    monkeypatch.setitem(runner.SETTINGS, "dingtalk", {"enabled": True})
+    monkeypatch.setenv("HK_DRIVER_UI_STOP_AFTER", "submitted")
+    monkeypatch.setenv("HK_IOS_DINGTALK_ENABLED", "1")
+
+    def run_case(_case, args):
+        result_path = Path(next(arg.split("=", 1)[1] for arg in args if arg.startswith("--batch-result=")))
+        result_path.write_text(json.dumps({"exit_code": 0, "completed_orders": [{"order_no": "offline-order"}]}))
+        return 0
+
+    assert runner.run_batch(["case.py"], [], run_case=run_case, report_dir=tmp_path) == 0
+    saved = next(tmp_path.glob("batches/*/dingtalk_result.json"))
+    assert json.loads(saved.read_text()) == {"status": "disabled", "reason": "manual_execution"}
+    assert runner.os.environ["HK_IOS_DINGTALK_ENABLED"] == "1"
+    assert "HK_IOS_SCHEDULE_NOTIFICATION_MARKER" not in runner.os.environ
+    report.send_report.assert_not_called()
+    report.robot_credentials.assert_not_called()
+
+
+@pytest.mark.parametrize("explicit_marker", [False, True])
+def test_schedule_child_always_receives_notification_marker(tmp_path, monkeypatch, explicit_marker):
+    monkeypatch.setattr(scheduled, "REPORT_DIR", tmp_path)
+    monkeypatch.setattr(scheduled, "datetime", SimpleNamespace(now=lambda: datetime(2026, 12, 3, 9, 50)))
+    child = Mock()
+    child.wait.return_value = 0
+    child.poll.return_value = 0
+    monkeypatch.setattr(scheduled.subprocess, "Popen", Mock(return_value=child))
+    marker = tmp_path / "explicit-notification.json" if explicit_marker else None
+    assert scheduled.execute_batch(notification_marker=marker) == 0
+    environment = scheduled.subprocess.Popen.call_args.kwargs["env"]
+    assert environment["HK_IOS_SCHEDULE_NOTIFICATION_MARKER"] == str(marker or scheduled.notification_marker())
+    assert environment["HK_IOS_DINGTALK_ENABLED"] == "1"
+    report.send_report.assert_not_called()
+    report.robot_credentials.assert_not_called()

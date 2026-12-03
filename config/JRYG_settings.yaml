@@ -15,7 +15,9 @@ driver:
   device_mode: "auto"
   # 留空复用乘客 WDA；双设备填写真实司机 WDA 地址，不自动假设 8200 已启动。
   wda_url: ""
-  mobile: "11018251"
+  mobile: "11047777"
+  plate: "S5676"
+  name: "测师傅"
   code: "123456"
   # 账单通过司机页面填写；环境变量 HK_ORDER_AMOUNT/HK_OTHER_AMOUNT 可覆盖。
   fare: "5"
@@ -29,8 +31,12 @@ driver:
 driver_api:
   enabled: true
   base_url: "http://driver-test.sunlightmobility.hk"
+  start_location:
+    name: "蟹洞 Crab Cave"
+    latitude: 22.205219
+    longitude: 114.265569
 
-# 钉钉报告开关：true 仅在整批全部成功时发送，失败/中断/未完成不发送；false 完全关闭
+# 钉钉报告开关：true 仅定时任务发送，手动运行不发送；false 完全关闭
 dingtalk:
   enabled: true
 
@@ -46,5 +52,5 @@ order_validation:
   completion_timeout: 90
   total_timeout: 900
   # 起终点搜索结果可接受的真实名称，用于Android共享路线匹配。
-  start_names: ["香港日本人学校", "香港日本人學校"]
-  end_names: ["銅鑼灣地鐵站", "铜锣湾地铁站"]
+  start_names: ["蟹洞", "蟹洞 Crab Cave", "Crab Cave"]
+  end_names: ["大潭郊野公園", "大潭郊野公园"]

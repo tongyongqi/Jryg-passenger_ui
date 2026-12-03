@@ -164,9 +164,18 @@ def send_report(summary_file):
 
 
 def notify_batch(summary_file):
-    """每批成功或失败均通知；定时父子进程共用处理标记避免重复。"""
-    marker_value = os.environ.get("HK_IOS_SCHEDULE_NOTIFICATION_MARKER")
-    marker = Path(marker_value) if marker_value else None
+    """仅定时任务自动通知；定时父子进程共用处理标记避免重复。"""
+    marker_value = os.environ.get("HK_IOS_SCHEDULE_NOTIFICATION_MARKER", "").strip()
+    if not marker_value:
+        result = {"status": "disabled", "reason": "manual_execution"}
+        print("[钉钉报告] 手动运行不发送，仅定时任务发送。", flush=True)
+        try:
+            Path(summary_file).with_name("dingtalk_result.json").write_text(
+                json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError:
+            print("[钉钉报告] 通知状态文件保存失败，不影响测试报告。", flush=True)
+        return result
+    marker = Path(marker_value)
     if marker is not None:
         try:
             marker.parent.mkdir(parents=True, exist_ok=True)

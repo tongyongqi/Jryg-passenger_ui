@@ -175,7 +175,8 @@ class UITracePlugin:
         from ui_framework.JRYG_order_flow import TestOrderBase
         from ui_framework.JRYG_driver_ui import DriverUIFlow
         from ui_framework.JRYG_driver_api import DriverAPIFlow
-        for method, name in (("ensure_online", "司机接口登录与出车"),
+        for method, name in (("prepare", "下单前司机登录与遗留订单检查"),
+                             ("ensure_online", "乘客下单成功后司机接口出车"),
                              ("run", "司机接口接单与订单流转"),
                              ("wait_completed", "接口核验本次订单完成与支付")):
             self._patch(DriverAPIFlow, method, name, "driver")
@@ -183,8 +184,8 @@ class UITracePlugin:
             self._patch(TestOrderBase, method, name, "passenger")
         for method, name in DRIVER_STEPS.items():
             self._patch(DriverUIFlow, method, name, "driver")
-        self._patch(TestOrderBase, "_driver_ui_go_online", "司机登录与出车", "driver")
-        self._patch(TestOrderBase, "_driver_ui_grab_and_flow", "司机接单与订单流转", "driver")
+        self._patch(TestOrderBase, "_driver_ui_go_online", "司机辅助准备（接口仅登录查遗留单）", "driver")
+        self._patch(TestOrderBase, "_driver_ui_grab_and_flow", "下单后司机出车、接单与订单流转", "driver")
 
     @pytest.hookimpl(hookwrapper=True, tryfirst=True)
     def pytest_runtest_protocol(self, item, nextitem):

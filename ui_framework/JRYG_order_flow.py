@@ -1,22 +1,21 @@
 """
-港版 iOS 双端全 UI 下单与司机订单流转 —— 参数化基类
+港版 iOS 乘客 UI 与司机接口/UI 辅助流转 —— 参数化基类
 ==============================================================================
 所有车型+支付方式的组合用例继承本基类，只需设置类属性：
   CAR_TYPE  : 车型（"meter"=打錶的士 / "charter"=包車價的士）
   PAYMENT   : 支付方式（"cash" / "epayment" / "alipay" / "bankcard"）
 
 流程：
-  阶段 0（UI）  ：打开已登录司机 App → 点击出车，不检查司机接口 token
-  阶段 1（UI）  ：乘客端预清理 —— 取消遗留的进行中订单 / 处理未支付订单
-  阶段 2（UI）  ：拉起乘客 App → 配置起终点 → 选择车型 → 选择支付方式
-               → 确认呼叫 → 检测登录态 → 未登录则登录后重新下单 → 等待下单成功
-  阶段 3（UI）  ：切回司机 App → 接单 → 滑动到达/接载/结束 → 填写并确认账单
-  阶段 4（UI）  ：切乘客 App 实际支付 → 切司机 App 核验完成且已支付
+  阶段 0（辅助）：接口模式仅登录查遗留单；UI 后端沿用原出车准备
+  阶段 1（UI）  ：乘客端处理遗留订单与未支付状态
+  阶段 2（UI）  ：配置起终点、车型、支付方式 → 确认呼叫与下单
+  阶段 3（辅助）：下单成功后接口出车与位置上报 → 接单 → 查看车牌和名称 → 流转并确认账单
+  阶段 4（UI）  ：乘客实际支付 → 查询本次订单完成且已支付
 
 注意：
-  1. 不调用司机业务接口，不读取 token，不创建 Socket 或模拟行驶轨迹。
-  2. 默认同设备顺序切换；双设备可配置 HK_DRIVER_WDA_URL，派单与定位由司机 App 维护。
-  3. 测试车费/附加费在 driver 配置中指定，尾号校验及现金收款需显式确认。
+  1. 接口模式不比对固定司机身份或乘客尾号，不依赖司机页面提示。
+  2. 详情不强制回传订单号，但明确返回其他订单仍停止；不重复下单或付款。
+  3. 兼容 UI 后端；测试车费与附加费沿用 driver 配置。
 ==============================================================================
 """
 
@@ -159,9 +158,10 @@ class TestOrderBase(iOSBase):
 
     def _run_order_flow(self, tag, stop_after, car_label="", pay_label=""):
         """实际订单流程实现，由 test_order_flow 包裹异常处理后调用。"""
+        self._passenger_order_ready = False
 
         logger.info("=" * 60)
-        logger.info("【阶段 0】准备司机辅助：按配置接口出车或 UI 出车")
+        logger.info("【阶段 0】司机辅助准备：接口模式只登录与查遗留单，下单成功后出车")
         logger.info("=" * 60)
         self._driver_ui_go_online(tag)
 
@@ -210,6 +210,7 @@ class TestOrderBase(iOSBase):
                 ordered = self._charter_click_call_and_select_payment(tag)
 
             assert ordered, f"{tag} UI 下单失败"
+            self._passenger_order_ready = True
             logger.info(f"【{tag}】UI 下单成功")
             self._ios_screenshot(f"JRYG_{self.CAR_TYPE}_{self.PAYMENT}_03_order_success.png")
 
@@ -909,7 +910,30 @@ class TestOrderBase(iOSBase):
         # 标记为非安全重试（崩溃后不应整例重试，避免重复下单）
         self.retry_safe = False
 
-    # ==================== 司机端 UI 辅助方法 ====================
+    # ==================== 司机辅助方法 ====================
+
+    def _ios_view_driver_info(self, tag):
+        monitor = self._ios_ensure_monitor()
+        limits = self.order_settings.get("order_validation") or {}
+        notice_attempted = False
+
+        def recover_departure_notice(current):
+            nonlocal notice_attempted
+            if notice_attempted or current.departure_notice_button is None:
+                return
+            fresh = monitor.inspect()
+            button = fresh.departure_notice_button
+            if button is None:
+                return
+            notice_attempted = True
+            self.client.click(int(float(button.get("x")) + float(button.get("width")) / 2),
+                              int(float(button.get("y")) + float(button.get("height")) / 2))
+            logger.info("【%s】已单次确认接单行程提示，重新读取可见司机车牌和名称", tag)
+
+        page = monitor.wait_for("乘客订单页展示司机车牌和名称", lambda current: bool(current.driver_info),
+                                timeout=limits.get("state_timeout", 30), recover=recover_departure_notice)
+        self.displayed_driver_info = page.driver_info
+        logger.info("【%s】乘客页面已展示司机车牌和名称，不比对固定司机身份", tag)
 
     def _driver_ui_go_online(self, tag):
         """仅未完成订单续跑；启动前已完成订单退回听单后新下单，不能冒充本次结果。"""
@@ -921,7 +945,11 @@ class TestOrderBase(iOSBase):
             self.driver_runtime = self._resolve_driver_runtime()
         args = self._driver_parser().parse_args(["--wda-url", self.driver_runtime.wda_url, "--stop-after", "online"])
         self.driver_ui = self._create_driver_flow(args)
-        self.resuming_order = self.driver_ui.ensure_online(resume_existing=not getattr(self, "batch_new_order_only", False))
+        if getattr(self.driver_ui, "backend", None) == "api":
+            self.resuming_order = self.driver_ui.prepare()
+            logger.info("【%s】司机接口已登录并检查遗留单，尚未出车；先完成乘客 UI 下单", tag)
+        else:
+            self.resuming_order = self.driver_ui.ensure_online(resume_existing=not getattr(self, "batch_new_order_only", False))
         if self.resuming_order:
             logger.info("【%s】检测到已有订单，当前阶段：%s；跳过乘客清理和重复下单", tag,
                         PHASE_NAMES[self.driver_ui.last_phase])
@@ -946,8 +974,9 @@ class TestOrderBase(iOSBase):
             fare = "5" if self.PAYMENT == "cash" else str(os.environ.get("HK_ORDER_AMOUNT", settings.get("fare", "5")))
             args.extend(["--fare", fare])
         # 包车：不传 --fare，不输入金额，不校验金额
+        api_mode = getattr(self.driver_ui, "backend", None) == "api"
         tail = os.environ.get("HK_DRIVER_PASSENGER_TAIL") or settings.get("passenger_tail")
-        if tail:
+        if tail and not api_mode:
             if not str(tail).isdigit() or len(str(tail)) != 4:
                 raise RuntimeError("请配置四位乘客测试尾号")
             args.extend(["--tail", str(tail)])
@@ -956,7 +985,14 @@ class TestOrderBase(iOSBase):
             logger.info("【%s】现金测试用例：车费5 HKD、附加费0 HKD；回读核对后滑动确认收款，无需额外环境开关", tag)
         self.driver_ui.args = self._driver_parser().parse_args(args)
         try:
-            self.driver_ui.run()
+            if api_mode:
+                if not getattr(self, "_passenger_order_ready", False):
+                    raise RuntimeError("乘客 UI 尚未确认下单成功，禁止司机出车")
+                logger.info("【%s】乘客 UI 已下单成功，现在司机接口出车并启动蟹洞位置上报", tag)
+                self.driver_ui.ensure_online()
+                self.driver_ui.run(on_accepted=lambda: self._ios_view_driver_info(tag))
+            else:
+                self.driver_ui.run()
         except Exception:
             self.driver_ui.snapshot("failed_order_flow")
             raise

@@ -30,10 +30,12 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sys
 import time
 
 import requests
+from urllib3.exceptions import NewConnectionError, ProtocolError
 
 from ui_framework.JRYG_config import SETTINGS
 from ui_framework.JRYG_logger import get_logger
@@ -93,13 +95,6 @@ POLLING_INTERVAL = 2
 # 派单轮询最大等待（秒），与 order_validation.dispatch_timeout 对齐
 POLLING_MAX_WAIT = 90
 
-# 司机定位坐标（香港日本人学校·宝马山校址）
-# 香港日本人学校：22.2849N, 114.2019E
-DRIVER_LATITUDE = "22.2849"
-DRIVER_LONGITUDE = "114.2019"
-# 目的地坐标（铜锣湾地铁站，用于 arrive_destination 时更新位置）
-DEST_LATITUDE = "22.2839"
-DEST_LONGITUDE = "114.1919"
 # 城市 ID（香港=514）
 CITY_ID = "514"
 # 设备标识（模拟）
@@ -112,9 +107,68 @@ SOCKET_GATEWAY_HOST = "gateway-test.sunlightmobility.hk"
 SOCKET_GATEWAY_PORT = 9527
 
 
-def _dispatch_orders(response):
-    """只解析已知订单容器；多订单或身份冲突不能任取第一条。"""
-    if not isinstance(response, dict) or "data" not in response:
+class DriverBusinessError(RuntimeError):
+    def __init__(self, code, message):
+        self.code = code
+        super().__init__(f"司机接口业务失败: code={code}, message={message}")
+
+
+class DriverRequestOutcomeUnknown(RuntimeError):
+    """司机写请求未收到确定响应，不自动重发。"""
+
+
+def _exception_chain(error, include_context=True):
+    pending, chain, seen = [error], [], set()
+    while pending and len(chain) < 16:
+        current = pending.pop(0)
+        if not isinstance(current, BaseException) or id(current) in seen:
+            continue
+        seen.add(id(current))
+        chain.append(current)
+        pending.extend((current.__cause__, getattr(current, "reason", None), *current.args))
+        if include_context and not current.__suppress_context__:
+            pending.append(current.__context__)
+    return chain
+
+
+def _exception_summary(error):
+    """只保留异常类型和系统错误号，不记录 URL、请求正文或异常原文。"""
+    parts = []
+    for current in _exception_chain(error):
+        name = type(current).__name__
+        number = getattr(current, "errno", None)
+        if type(number) is int:
+            name += f"(errno={number})"
+        if name not in parts:
+            parts.append(name)
+    return " -> ".join(parts)
+
+
+class DriverLoginTransportError(RuntimeError):
+    """仅明确建连前失败可重试，连接中断及响应丢失不重发。"""
+
+    def __init__(self, uri, error):
+        chain = _exception_chain(error, include_context=False)
+        unsafe = (requests.exceptions.ProxyError, requests.exceptions.SSLError,
+                  requests.exceptions.ReadTimeout, ProtocolError, ConnectionResetError, BrokenPipeError)
+        self.retry_safe = (isinstance(error, requests.exceptions.ConnectTimeout)
+                           or any(isinstance(item, NewConnectionError) for item in chain))
+        self.retry_safe = (self.retry_safe and getattr(error, "response", None) is None
+                           and not any(isinstance(item, unsafe) for item in chain))
+        outcome = "请求尚未发送" if self.retry_safe else "执行结果未知，不自动重发"
+        super().__init__(f"{uri}: {_exception_summary(error)}；{outcome}")
+
+
+def _dispatch_orders(response, allow_empty=False):
+    """解析已知订单容器；仅 polling 允许已确认的成功空响应。"""
+    if not isinstance(response, dict):
+        raise RuntimeError("司机订单响应格式不正确")
+    if "data" not in response:
+        if (allow_empty and type(response.get("code")) is int
+                and response["code"] == 10000
+                and set(response).issubset({"code", "message"})
+                and response.get("message", "") == ""):
+            return None
         raise RuntimeError("司机订单响应缺少 data，不能确认派单或无遗留订单")
     data = response["data"]
     if not isinstance(data, (dict, list)):
@@ -210,6 +264,7 @@ class DriverAPI:
         self.mobile = mobile or os.environ.get("HK_DRIVER_MOBILE") or driver_config.get("mobile")
         self.code = code or os.environ.get("HK_DRIVER_UI_CODE") or driver_config.get("code")
         self.token = None
+        self.driver_id = None
         self.order_no = None
         self.session = requests.Session()
         self._socket = None  # Socket 位置上报客户端
@@ -223,12 +278,13 @@ class DriverAPI:
         包含定位信息（loc_lat/loc_lng/loc_type）和城市 ID，
         确保后端识别司机当前城市为香港（city_id=514）。
         """
+        latitude, longitude = self.initial_location()
         hint = {
             "app_timeout_ms": "15",
             "city_id": CITY_ID,
             "device_no": DEVICE_NO,
-            "loc_lat": DRIVER_LATITUDE,
-            "loc_lng": DRIVER_LONGITUDE,
+            "loc_lat": str(latitude),
+            "loc_lng": str(longitude),
             "loc_type": LOC_TYPE,
             "timestamp_unix": str(int(time.time())),
         }
@@ -252,6 +308,12 @@ class DriverAPI:
             headers["Sign"] = sign
         return headers
 
+    def _refresh_http_connections(self, purpose="出车"):
+        """清理旧连接池，保留 Session 的 Cookie、认证与代理配置。"""
+        for adapter in self.session.adapters.values():
+            adapter.close()
+        logger.info("【司机接口】%s前已清理旧 HTTP 连接池，保留登录态，不重发请求", purpose)
+
     def _post(self, uri, body, timeout=DEFAULT_TIMEOUT):
         """发送 POST 表单请求。
 
@@ -267,11 +329,26 @@ class DriverAPI:
             final_body = dict(body)
             final_body["nonce"] = nonce
             headers = self._build_headers(sign=sign)
+            if uri in (PATH_HANDLE_WORK_STATUS, PATH_SEND_CODE, PATH_SMS_CODE_LOGIN):
+                headers["Connection"] = "close"
+            request_options = {"timeout": timeout}
+            if uri in (PATH_SEND_CODE, PATH_SMS_CODE_LOGIN):
+                request_options["allow_redirects"] = False
             logger.info("【司机接口】POST %s", uri)
             try:
-                resp = self.session.post(url, data=final_body, headers=headers, timeout=timeout)
-            except requests.exceptions.ConnectionError as e:
-                raise RuntimeError(f"无法连接 {self.base_url}: {e}") from e
+                resp = self.session.post(url, data=final_body, headers=headers, **request_options)
+            except requests.exceptions.RequestException as exc:
+                if uri in (PATH_SEND_CODE, PATH_SMS_CODE_LOGIN):
+                    raise DriverLoginTransportError(uri, exc) from None
+                if (uri == PATH_HANDLE_WORK_STATUS
+                        and isinstance(exc, (requests.exceptions.ConnectionError, requests.exceptions.Timeout))):
+                    raise DriverRequestOutcomeUnknown(
+                        "司机出车/收车请求连接中断或超时，执行结果未知；"
+                        "停止，不自动重发、不重新下单或支付，请先核验远端状态"
+                    ) from None
+                if isinstance(exc, requests.exceptions.ConnectionError):
+                    raise RuntimeError(f"无法连接 {self.base_url}: {exc}") from exc
+                raise
             logger.info("【司机接口】响应 status=%d", resp.status_code)
             return self._parse_response(resp)
         return self._with_token_retry(_do)
@@ -304,8 +381,8 @@ class DriverAPI:
         """执行请求，遇到 10301 Token无效时自动重新登录一次后重试。"""
         try:
             return action()
-        except RuntimeError as exc:
-            if self.token and "10301" in str(exc):
+        except DriverBusinessError as exc:
+            if self.token and exc.code == 10301:
                 logger.warning("【司机接口】返回 Token无效，重新登录后重试")
                 self.login()
                 return action()
@@ -323,11 +400,42 @@ class DriverAPI:
             raise RuntimeError("司机接口响应格式不正确")
         code_val = data.get("code")
         if code_val not in (10000, 0, 200):
-            raise RuntimeError(f"司机接口业务失败: code={code_val}")
+            message = data.get("message") or data.get("msg") or "服务端未提供错误说明"
+            if not isinstance(message, str):
+                message = "服务端错误说明格式不正确"
+            for secret in (self.token, self.mobile, self.code):
+                if secret:
+                    message = message.replace(str(secret), "[REDACTED]")
+            message = re.sub(r"(?i)((?:access_token|refresh_token|token|cookie|password|authorization|secret|sign)"
+                             r"\s*[:=]\s*)[^\s,;]+", r"\1[REDACTED]", message)
+            message = " ".join(message.split())[:300]
+            raise DriverBusinessError(code_val, message)
 
         return data
 
     # ==================== 登录 ====================
+
+    def _login_request(self, uri, body):
+        if uri not in (PATH_SEND_CODE, PATH_SMS_CODE_LOGIN):
+            raise ValueError("登录网络恢复仅允许验证码发送和登录接口")
+        phase = "验证码发送" if uri == PATH_SEND_CODE else "验证码登录"
+        for attempt in range(2):
+            try:
+                return self._post(uri, body)
+            except DriverBusinessError:
+                raise
+            except (RuntimeError, requests.exceptions.RequestException) as exc:
+                if isinstance(exc, DriverLoginTransportError):
+                    detail = str(exc)
+                    if exc.retry_safe and attempt == 0:
+                        logger.warning("【司机接口】%s；仅清理连接后重试一次，不重跑订单或支付", detail)
+                        self._refresh_http_connections(purpose="登录恢复")
+                        time.sleep(1)
+                        continue
+                else:
+                    detail = _exception_summary(exc)
+                raise RuntimeError(f"司机{phase}未确认成功（{detail}），停止；"
+                                   "不使用旧验证码登录，不下单或支付") from None
 
     def login(self):
         """司机登录获取 token。
@@ -346,23 +454,27 @@ class DriverAPI:
 
         logger.info("【司机接口】登录: mobile=%s", self.mobile)
 
-        # 步骤1：发送验证码
-        try:
-            self._post(PATH_SEND_CODE, {
+        self.token = None
+        self.driver_id = None
+        for attempt in range(2):
+            self._refresh_http_connections(purpose="登录")
+            self._login_request(PATH_SEND_CODE, {
                 "country_code": AREA_CODE,
                 "business_type": "driver_login_code",
                 "mobile": self.mobile,
             })
-        except RuntimeError:
-            logger.warning("【司机接口】发送验证码失败，测试环境可能使用固定验证码，继续验证")
-
-        # 步骤2：验证码登录
-        data = self._post(PATH_SMS_CODE_LOGIN, {
-            "country_code": AREA_CODE,
-            "code": self.code,
-            "codeType": "0",
-            "mobile": self.mobile,
-        })
+            try:
+                data = self._login_request(PATH_SMS_CODE_LOGIN, {
+                    "country_code": AREA_CODE,
+                    "code": self.code,
+                    "codeType": "0",
+                    "mobile": self.mobile,
+                })
+                break
+            except DriverBusinessError as exc:
+                if exc.code != 23017 or attempt != 0:
+                    raise
+                logger.warning("【司机接口】验证码已过期，仅重新发送并登录一次，不重跑订单或支付")
 
         # token 在 data.sign_info.access_token
         sign_info = (data.get("data") or {}).get("sign_info") or {}
@@ -370,8 +482,17 @@ class DriverAPI:
         if not token:
             raise RuntimeError(f"司机登录成功但未获取 token，响应 keys={list(data.keys())}")
 
+        login_data = data.get("data") or {}
+        driver_info = login_data.get("driver_info")
+        driver_id = driver_info.get("driver_id") if isinstance(driver_info, dict) else None
+        if (type(driver_id) not in (int, str) or not str(driver_id).isdigit() or int(driver_id) <= 0):
+            self.token = None
+            self.driver_id = None
+            raise RuntimeError("司机登录未返回有效司机 driver_id；当前接口辅助不能确认该账号可出车，"
+                               "停止，不进行乘客支付或下单。请检查 driver.mobile 的司机注册、审核及绑定状态")
+        self.driver_id = int(driver_id)
         self.token = token
-        logger.info("【司机接口】登录成功，token 已获取")
+        logger.info("【司机接口】登录成功，已确认有效司机，token 已获取")
         return token
 
     def login_as_mobile(self, mobile, code=None):
@@ -397,28 +518,92 @@ class DriverAPI:
 
     # ==================== 出车 ====================
 
+    def initial_location(self):
+        location = (SETTINGS.get("driver_api") or {}).get("start_location")
+        if not isinstance(location, dict):
+            raise RuntimeError("司机初始定位未配置，禁止使用旧地点出车")
+        try:
+            latitude = float(location["latitude"])
+            longitude = float(location["longitude"])
+        except (KeyError, TypeError, ValueError):
+            raise RuntimeError("蟹洞 Crab Cave 经纬度未核实，请提供地图定位，停止，不出车或下单") from None
+        if not (22 <= latitude <= 23 and 113 <= longitude <= 115):
+            raise RuntimeError("司机初始定位不在香港范围，停止，不出车或下单")
+        return latitude, longitude
+
+    @staticmethod
+    def _outcar_data(response):
+        if (not isinstance(response, dict) or type(response.get("code")) is not int
+                or response["code"] not in (10000, 0, 200) or not isinstance(response.get("data"), dict)):
+            raise RuntimeError("司机出车响应未确认成功，停止，不启动听单")
+        return response["data"]
+
+    @staticmethod
+    def _positive_car_id(value):
+        if type(value) not in (int, str) or not str(value).isdigit() or int(value) <= 0:
+            raise RuntimeError("司机出车车辆 ID 无效，停止，不任意选车")
+        return int(value)
+
+    @classmethod
+    def _select_outcar_taxi(cls, data):
+        exceptions = data.get("exception_list")
+        if (not isinstance(exceptions, list) or len(exceptions) != 1
+                or not isinstance(exceptions[0], dict) or exceptions[0].get("type") != 100):
+            raise RuntimeError("司机出车存在未处理的业务异常，停止，不重复出车")
+        groups = exceptions[0].get("car_list")
+        if not isinstance(groups, list):
+            raise RuntimeError("司机出车缺少车辆选择列表")
+        taxis = []
+        for group in groups:
+            if not isinstance(group, dict):
+                raise RuntimeError("司机出车车辆分组格式不正确")
+            if group.get("biz_type") != 1:
+                continue
+            cars = group.get("cars")
+            if not isinstance(cars, list) or any(not isinstance(car, dict) for car in cars):
+                raise RuntimeError("司机的士车辆列表格式不正确")
+            taxis.extend(cars)
+        ids = [cls._positive_car_id(car.get("car_id")) for car in taxis]
+        if not ids or len(set(ids)) != len(ids):
+            raise RuntimeError("司机没有唯一可用的的士车辆列表，不选择网约车")
+        defaults = [car for car in taxis if car.get("default_outcar") is True]
+        if len(defaults) == 1:
+            return cls._positive_car_id(defaults[0]["car_id"])
+        if len(taxis) == 1:
+            return ids[0]
+        raise RuntimeError("司机有多辆的士且默认出车车辆不唯一，停止，不任取第一辆")
+
     def go_online(self):
-        """出车（上线听单）。
-
-        POST /driverApi/home/v1/handleWorkStatus
-        参数：car_id=0&event_source=1&lat=xxx&lng=xxx&nonce=xxx&status=1
-
-        token 过期（10301）由底层 _post/_get 统一自动重新登录处理。
-        """
-        logger.info("【司机接口】出车（上线听单），定位：香港日本人学校(%s, %s)", DRIVER_LATITUDE, DRIVER_LONGITUDE)
-        data = self._post(PATH_HANDLE_WORK_STATUS, {
-            "car_id": "0",
-            "event_source": "1",
-            "lat": DRIVER_LATITUDE,
-            "lng": DRIVER_LONGITUDE,
-            "status": HANDLE_ONLINE,
-        })
-        logger.info("【司机接口】已出车")
-
-        # 出车后启动 Socket 位置上报（调度引擎依赖位置上报圈选司机）
+        """处理一次明确的选车提示；回读出车状态确认上线后启动位置上报。"""
+        latitude, longitude = self.initial_location()
+        logger.info("【司机接口】申请出车，定位：蟹洞 Crab Cave(%s, %s)", latitude, longitude)
+        body = {"car_id": "0", "event_source": "1", "lat": latitude, "lng": longitude,
+                "status": HANDLE_ONLINE}
+        self._refresh_http_connections()
+        response = self._post(PATH_HANDLE_WORK_STATUS, body)
+        data = self._outcar_data(response)
+        selected_car_id = None
+        if data.get("exception") is True:
+            selected_car_id = self._select_outcar_taxi(data)
+            logger.info("【司机接口】服务端要求选择出车车辆，确认的士 car_id=%s，不选择网约车", selected_car_id)
+            response = self._post(PATH_HANDLE_WORK_STATUS, dict(body, car_id=str(selected_car_id)))
+            data = self._outcar_data(response)
+        if data.get("exception") is not False or data.get("exception_list") != []:
+            raise RuntimeError("司机出车业务未完成，停止，不重复选车或启动听单")
+        car_info = data.get("car_info")
+        if not isinstance(car_info, dict) or car_info.get("biz_type") != 1:
+            raise RuntimeError("司机出车未确认的士车型，停止，不使用网约车接的士订单")
+        car_id = self._positive_car_id(car_info.get("car_id"))
+        if selected_car_id is not None and car_id != selected_car_id:
+            raise RuntimeError("司机出车返回车辆与本次选择不一致，停止")
+        status = self._outcar_data(self._get(PATH_OUT_CAR_STATUS)).get("is_online")
+        if type(status) is not int or status != 2:
+            actual = repr(status) if type(status) in (int, bool) or status is None else f"<{type(status).__name__}>"
+            raise RuntimeError(f"司机出车状态回读未确认在线：is_online 预期2（已出车），实际{actual}；"
+                               "停止，不重复出车或继续派单")
+        logger.info("【司机接口】已确认的士出车成功且在线，car_id=%s，is_online=2", car_id)
         self._start_socket_location()
-
-        return data
+        return response
 
     def go_offline(self):
         """收车（下线）。
@@ -432,8 +617,8 @@ class DriverAPI:
         data = self._post(PATH_HANDLE_WORK_STATUS, {
             "car_id": "0",
             "event_source": "1",
-            "lat": DRIVER_LATITUDE,
-            "lng": DRIVER_LONGITUDE,
+            "lat": self.initial_location()[0],
+            "lng": self.initial_location()[1],
             "status": HANDLE_OFFLINE,
         })
         logger.info("【司机接口】已收车")
@@ -451,16 +636,17 @@ class DriverAPI:
             logger.warning("【司机Socket】JRYGSocketClient 未加载，跳过位置上报；"
                            "调度引擎可能因坐标时效不通过而不派单")
             return
+        latitude, longitude = self.initial_location()
         self._socket = _JRYGSocketClient(
             self.token,
-            lat=DRIVER_LATITUDE,
-            lng=DRIVER_LONGITUDE,
+            lat=latitude,
+            lng=longitude,
         )
         if not self._socket.connect():
             logger.warning("【司机Socket】连接失败，调度引擎可能无法派单")
         else:
             logger.info("【司机Socket】位置上报已启动（lat=%s, lng=%s）",
-                        DRIVER_LATITUDE, DRIVER_LONGITUDE)
+                        self.initial_location()[0], self.initial_location()[1])
 
     def _stop_socket_location(self):
         """停止 Socket 位置上报。"""
@@ -491,7 +677,7 @@ class DriverAPI:
             remaining = deadline - time.monotonic()
             data = self._get(PATH_POLLING, query_params={"order_type": "0"},
                              timeout=max(0.1, min(DEFAULT_TIMEOUT, remaining)))
-            candidate = _dispatch_orders(data)
+            candidate = _dispatch_orders(data, allow_empty=True)
             if candidate:
                 order_no, order_data = candidate
                 self.order_no = order_no
@@ -554,8 +740,8 @@ class DriverAPI:
         data = self._post(PATH_SERVICE_CHANGE, {
             "order_no": self.order_no,
             "service_status": STATUS_DEPARTURE,
-            "latitude": DRIVER_LATITUDE,
-            "longitude": DRIVER_LONGITUDE,
+            "latitude": self.initial_location()[0],
+            "longitude": self.initial_location()[1],
         })
         logger.info("【司机接口】已出发")
         return data
@@ -569,8 +755,8 @@ class DriverAPI:
         data = self._post(PATH_SERVICE_CHANGE, {
             "order_no": self.order_no,
             "service_status": STATUS_ARRIVAL,
-            "latitude": DRIVER_LATITUDE,
-            "longitude": DRIVER_LONGITUDE,
+            "latitude": self.initial_location()[0],
+            "longitude": self.initial_location()[1],
         })
         logger.info("【司机接口】已到达上车点")
         return data
@@ -584,8 +770,8 @@ class DriverAPI:
         data = self._post(PATH_SERVICE_CHANGE, {
             "order_no": self.order_no,
             "service_status": STATUS_ONBOARD,
-            "latitude": DRIVER_LATITUDE,
-            "longitude": DRIVER_LONGITUDE,
+            "latitude": self.initial_location()[0],
+            "longitude": self.initial_location()[1],
         })
         logger.info("【司机接口】已接载乘客，等待 %d 秒后继续到达目的地", self.FLOW_INTERVAL_ONBOARD)
         return data
@@ -595,11 +781,11 @@ class DriverAPI:
 
         POST /driverApi/order/serviceChange → service_status=4
 
-        :param dest_lat: 目的地纬度；留空用默认目的地坐标
-        :param dest_lng: 目的地经度；留空用默认目的地坐标
+        :param dest_lat: 本次订单目的地纬度
+        :param dest_lng: 本次订单目的地经度
         """
-        dest_lat = dest_lat or DEST_LATITUDE
-        dest_lng = dest_lng or DEST_LONGITUDE
+        if dest_lat is None or dest_lng is None:
+            raise RuntimeError("必须使用本次订单目的地坐标，禁止使用旧终点结束行程")
         logger.info("【司机接口】到达目的地 (%s, %s)", dest_lat, dest_lng)
 
         # 先更新 Socket 位置到目的地附近
@@ -725,10 +911,12 @@ class DriverAPIFlow:
         self.completion_verification = None
         self._bill_attempted = False
         self._cash_attempted = False
+        self._prepared = False
+        self._online_attempted = False
 
     @staticmethod
-    def _order_number(response):
-        candidate = _dispatch_orders(response)
+    def _order_number(response, allow_empty=False):
+        candidate = _dispatch_orders(response, allow_empty=allow_empty)
         return candidate[0] if candidate else None
 
     def _require_location(self):
@@ -736,32 +924,54 @@ class DriverAPIFlow:
         if socket is None or not socket.confirm_location(timeout=self.args.step_timeout):
             raise RuntimeError("司机定位与心跳回执未确认，停止，不继续下单或流转")
 
-    def ensure_online(self, resume_existing=False):
+    def prepare(self):
+        """下单前仅登录和检查遗留订单，不出车、不启动 Socket。"""
+        self.api.initial_location()
         self.api.login()
-        for response in (self.api.get_serving_order(),
-                         self.api._get(PATH_POLLING, {"order_type": "0"})):
-            old_order = self._order_number(response)
+        for response, allow_empty in ((self.api.get_serving_order(), False),
+                                      (self.api._get(PATH_POLLING, {"order_type": "0"}), True)):
+            old_order = self._order_number(response, allow_empty=allow_empty)
             if old_order:
                 self.completed_before_run.add(str(old_order))
                 raise RuntimeError("司机存在遗留或已派发订单，保留现场，不接续、不取消、不重新下单")
         self.api.order_no = None
+        self._prepared = True
+        self.last_phase = "prepared"
+        return False
+
+    def ensure_online(self, resume_existing=False):
+        """乘客下单成功后出车；保留直接调用时的准备步骤兼容。"""
+        if self._online_attempted:
+            raise RuntimeError("司机出车已尝试，禁止重复出车或重新下单")
+        if not self._prepared:
+            self.prepare()
+        self._online_attempted = True
         self.api.go_online()
         self._require_location()
         self.last_phase = "online"
         self.awaiting_new_order = True
         return False
 
-    def _service_order(self):
-        response = self.api._get(PATH_SERVICE_DETAIL, {"order_no": self.order_no})
-        order = (response.get("data") or {}).get("order")
-        if not isinstance(order, dict):
-            raise RuntimeError("服务详情缺少订单字段，停止流转")
-        returned = order.get("order_no")
-        if not returned or str(returned) != self.order_no:
-            raise RuntimeError("司机服务详情订单号缺失或返回其他订单，停止流转")
+    def _detail_order(self, response, required_fields, description):
+        if not self.bound_order_no or self.order_no != self.bound_order_no:
+            raise RuntimeError("没有绑定本次订单，不能读取详情或继续流转")
+        data = response.get("data") if isinstance(response, dict) else None
+        order = data.get("order", data) if isinstance(data, dict) else None
+        if not isinstance(order, dict) or not all(key in order for key in required_fields):
+            raise RuntimeError(f"{description}缺少必要字段，停止，不判定业务成功")
+        returned = {str(value[key]) for value in (data, order)
+                    for key in ("order_no", "orderNo", "orderCode") if value.get(key)}
+        if returned and returned != {self.bound_order_no}:
+            raise RuntimeError(f"{description}明确返回其他订单或冲突订单号，停止")
+        if not returned:
+            logger.info("【司机接口】%s未回传订单号，使用本次绑定查询，不比对司机身份", description)
         return order
 
-    def run(self):
+    def _service_order(self):
+        response = self.api._get(PATH_SERVICE_DETAIL, {"order_no": self.bound_order_no})
+        return self._detail_order(response, ("start_lat", "start_lng", "end_lat", "end_lng"), "服务详情")
+
+    def run(self, on_accepted=None):
         if not self.awaiting_new_order or self.bound_order_no:
             raise RuntimeError("司机接口仅处理本轮新派单，不重复接单或提交账单")
         self._require_location()
@@ -779,6 +989,10 @@ class DriverAPIFlow:
         self.awaiting_new_order = False
         self.api.accept_order(self.order_no)
         self.last_phase = "departure"
+        if on_accepted is not None:
+            on_accepted()
+        if self.args.stop_after == "accepted":
+            return
         time.sleep(self.api.FLOW_INTERVAL_NORMAL)
         order = self._service_order()
         try:
@@ -788,8 +1002,6 @@ class DriverAPIFlow:
             raise RuntimeError("订单起终点坐标缺失，停止，不使用固定地点冒充本次行程") from None
         self.api._socket.lat, self.api._socket.lng = start_lat, start_lng
         self._require_location()
-        if self.args.stop_after == "accepted":
-            return
         self.api._post(PATH_SERVICE_CHANGE, {"order_no": self.order_no,
                        "service_status": STATUS_ARRIVAL, "latitude": start_lat, "longitude": start_lng})
         self.last_phase = "pickup"
@@ -821,12 +1033,7 @@ class DriverAPIFlow:
         while time.monotonic() < deadline:
             response = self.api._get(PATH_TRIP_DETAIL, {"order_no": self.bound_order_no},
                                      timeout=max(0.1, min(DEFAULT_TIMEOUT, deadline - time.monotonic())))
-            order = (response.get("data") or {}).get("order")
-            if not isinstance(order, dict) or "order_status" not in order or "pay_status" not in order:
-                raise RuntimeError("行程详情缺少完成或支付状态，不能判定成功")
-            returned = order.get("order_no")
-            if not returned or str(returned) != self.bound_order_no:
-                raise RuntimeError("行程详情订单号缺失或返回其他订单，停止同订单核验")
+            order = self._detail_order(response, ("order_status", "pay_status"), "行程详情")
             if str(order["order_status"]) == "8" and str(order["pay_status"]) == "1":
                 self.completion_verification = {"order_no": self.bound_order_no,
                                                 "order_status": 8, "pay_status": 1,

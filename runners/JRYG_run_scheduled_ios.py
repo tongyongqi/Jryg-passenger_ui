@@ -1,4 +1,4 @@
-"""每天06:00执行香港iOS批次；系统须提前唤醒，锁屏时从钥匙串读取密码自动解锁。"""
+"""每天09:50执行香港iOS批次；系统须提前唤醒，锁屏时从钥匙串读取密码自动解锁。"""
 
 import argparse
 from contextlib import contextmanager
@@ -22,8 +22,8 @@ LOG_DIR = PROJECT / "logs" / "scheduled"
 PYTHON = PROJECT / ".venv" / "bin" / "python"
 ENTRY = PROJECT / "JRYG_run_six_scenarios_ios.py"
 UNLOCK_SCRIPT = PROJECT / "runners" / "JRYG_unlock_mac.sh"
-WINDOW_START = clock_time(6, 0)
-WINDOW_END = clock_time(6, 10)
+WINDOW_START = clock_time(9, 50)
+WINDOW_END = clock_time(10, 0)
 
 
 def log(message):
@@ -120,8 +120,9 @@ def notify_schedule_failure(reason_code):
 def execute_batch(notification_marker=None):
     environment = os.environ.copy()
     environment["HK_IOS_DINGTALK_ENABLED"] = (environment.get("HK_IOS_DINGTALK_ENABLED") or "1") if _dingtalk_enabled() else "0"
-    if notification_marker is not None:
-        environment["HK_IOS_SCHEDULE_NOTIFICATION_MARKER"] = str(notification_marker)
+    if notification_marker is None:
+        notification_marker = REPORT_DIR / "scheduled" / datetime.now().strftime("%Y%m%d") / "notification.json"
+    environment["HK_IOS_SCHEDULE_NOTIFICATION_MARKER"] = str(notification_marker)
     environment["PATH"] = ":".join(dict.fromkeys([
         str(PYTHON.parent), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin",
         "/usr/sbin", "/sbin", *environment.get("PATH", "").split(":"),
@@ -152,7 +153,7 @@ def execute_batch(notification_marker=None):
 def run_scheduled():
     now = datetime.now()
     if not in_schedule_window(now):
-        log("不在06:00—06:10启动窗口；跳过睡眠后迟到补跑，不下单或付款")
+        log("不在09:50—10:00启动窗口；跳过睡眠后迟到补跑，不下单或付款")
         return 0
     if not PYTHON.is_file() or not os.access(PYTHON, os.X_OK) or not ENTRY.is_file():
         log("项目Python或六场景入口不存在，停止任务")
@@ -228,8 +229,8 @@ def run_scheduled():
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Mac先由pmset提前唤醒，06:00启动UI自动化；锁屏时自动解锁")
-    parser.add_argument("--run", action="store_true", help="在上午06:00—06:10启动窗口真实执行订单和付款，不自动重试")
+    parser = argparse.ArgumentParser(description="Mac先由pmset提前唤醒，09:50启动UI自动化；锁屏时自动解锁")
+    parser.add_argument("--run", action="store_true", help="在上午09:50—10:00启动窗口真实执行订单和付款，不自动重试")
     args = parser.parse_args(argv)
     if sys.platform != "darwin" or os.getuid() == 0:
         log("必须由已登录的普通macOS用户运行，不以root执行订单")
@@ -239,7 +240,7 @@ def main(argv=None):
             return run_scheduled()
         state = mac_state()
         log("只读检查：" + json.dumps(state, ensure_ascii=False))
-        log("休眠中的电脑无法执行此脚本；需提前设置每日05:55的pmset唤醒，解锁脚本会自动解除屏幕锁定")
+        log("休眠中的电脑无法执行此脚本；需提前设置每日09:45的pmset唤醒，解锁脚本会自动解除屏幕锁定")
         log("未执行订单，未唤醒显示器，未启用定时任务")
         return 0
     except Exception as exc:

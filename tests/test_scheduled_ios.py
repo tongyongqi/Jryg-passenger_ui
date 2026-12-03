@@ -36,7 +36,7 @@ def sandbox(tmp_path, monkeypatch):
     monkeypatch.setattr(scheduled, "PYTHON", python)
     monkeypatch.setattr(scheduled, "ENTRY", entry)
     monkeypatch.setattr(scheduled, "REPORT_DIR", tmp_path / "report")
-    clock = SimpleNamespace(now=datetime(2026, 11, 5, 6, 0))
+    clock = SimpleNamespace(now=datetime(2026, 11, 5, 9, 50))
 
     class TestClock:
         @staticmethod
@@ -55,8 +55,8 @@ def sandbox(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("hour,minute,second,expected", [
-    (5, 59, 59, False), (6, 0, 0, True), (6, 9, 59, True),
-    (6, 10, 0, False), (15, 0, 0, False), (0, 0, 0, False),
+    (9, 49, 59, False), (9, 50, 0, True), (9, 59, 59, True),
+    (10, 0, 0, False), (15, 0, 0, False), (0, 0, 0, False),
     (14, 28, 0, False), (10, 0, 0, False), (14, 10, 0, False),
     (10, 50, 0, False),
 ])
@@ -154,7 +154,7 @@ def test_crashed_previous_batch_not_repeated(sandbox):
 def test_following_day_runs_new_batch_once(sandbox):
     # 次日运行新批次一次
     assert scheduled.run_scheduled() == 0
-    sandbox.now = datetime(2026, 11, 6, 6, 0)
+    sandbox.now = datetime(2026, 11, 6, 9, 50)
     assert scheduled.run_scheduled() == 0
     assert scheduled.execute_batch.call_count == 2
 
@@ -288,7 +288,7 @@ def test_launchd_manifest_no_immediate_run_or_failure_restart():
     path = Path(scheduled.__file__).with_name("com.jryg.hk-ios.daily.plist")
     job = plistlib.loads(path.read_bytes())
     assert job["Label"] == scheduled.LABEL
-    assert job["StartCalendarInterval"] == {"Hour": 6, "Minute": 0}
+    assert job["StartCalendarInterval"] == {"Hour": 9, "Minute": 50}
     assert job["RunAtLoad"] is False
     assert job["KeepAlive"] is False
     assert job["LimitLoadToSessionType"] == "Aqua"
@@ -310,7 +310,7 @@ def test_installer_update_guards_and_backup_precede_reload():
     assert 'plutil -extract StartCalendarInterval.Minute raw' in source
     assert 'CURRENT >= START && CURRENT < START + 10' in source
     assert source.count('outside_start_windows || exit 2') == 2
-    assert 'WAKE_TIME="05:55"' in source
+    assert 'WAKE_TIME="09:45"' in source
     assert '/usr/bin/sudo -n "$WAKE_HELPER" "$WAKE_TIME"' in source
     assert '/usr/bin/sudo /usr/bin/pmset' not in source
     assert 'osascript' not in source
@@ -351,7 +351,7 @@ def test_persistent_wake_authorization_is_single_command_and_root_owned():
     assert '/usr/bin/install -o root -g wheel -m 440 "$CANDIDATE" "$RULE"' in source
     assert '8#$PERMISSIONS & 8#022' in source
     assert '/usr/sbin/visudo -c -f "$CANDIDATE"' in source
-    assert '/usr/bin/sudo -n -l "$HELPER" 05:55' in source
+    assert '/usr/bin/sudo -n -l "$HELPER" 09:45' in source
     helper = path.with_name("JRYG_set_daily_wake.sh").read_text()
     assert '/usr/bin/pmset repeat wake MTWRFSU "$1:00"' in helper
     assert '不覆盖休眠、关机或其他唤醒设置' in helper
