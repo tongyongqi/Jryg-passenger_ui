@@ -6,4 +6,4 @@ import runpy
 
 
 if __name__ == "__main__":
-    runpy.run_path(str(Path(__file__).resolve().with_name("香港乘客安卓包车打表六场景.py")), run_name="__main__")
+    runpy.run_path(str(Path(__file__).resolve().with_name("hk_passenger_android_main_flow.py")), run_name="__main__")
