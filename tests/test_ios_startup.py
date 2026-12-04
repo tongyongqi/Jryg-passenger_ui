@@ -68,8 +68,19 @@ def test_exit_78_without_ios_preparation_contract_does_not_classify_signing(tmp_
     assert runner.run_batch(["a.py", "b.py"], [], run_case=run_case,
                             report_dir=tmp_path, platform=platform) == 78
     rows = json.loads(next(tmp_path.glob("batches/*/batch_result.json")).read_text())["cases"]
-    assert calls == ["a.py", "b.py"]
-    assert all(row["reason_code"] != "wda_signing" and row["retry_safe"] is False for row in rows)
+    assert all(row["reason_code"] != "wda_signing" for row in rows)
+    assert rows[0]["retry_safe"] is False
+    if write_result:
+        assert calls == ["a.py", "b.py"]
+        assert all(row["status"] == "failed" and row["retry_safe"] is False for row in rows)
+        offline.assert_called_once_with(10)
+    else:
+        assert calls == ["a.py"] and rows[0]["reason_code"] == "result_missing"
+        assert rows[0]["blocks_new_orders"] is True
+        assert rows[0]["order_resolution"] == runner.unknown_order_resolution()
+        assert rows[1]["status"] == "not_run" and rows[1]["reason_code"] == "unresolved_bound_order"
+        assert rows[1]["source_case"] == "a.py"
+        offline.assert_not_called()
 
 
 @pytest.mark.parametrize("log,started,ready,expected", [

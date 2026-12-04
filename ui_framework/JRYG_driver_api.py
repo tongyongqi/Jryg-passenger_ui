@@ -144,7 +144,15 @@ def _exception_summary(error):
     return " -> ".join(parts)
 
 
-class DriverLoginTransportError(RuntimeError):
+class DriverLoginError(RuntimeError):
+    """司机登录阶段未成功；不作为订单/UI失败，也不允许整例重试。"""
+
+
+class DriverExistingOrderError(RuntimeError):
+    """司机存在遗留单，阻断后续新单，不自动取消或续接。"""
+
+
+class DriverLoginTransportError(DriverLoginError):
     """仅明确建连前失败可重试，连接中断及响应丢失不重发。"""
 
     def __init__(self, uri, error):
@@ -353,7 +361,7 @@ class DriverAPI:
             return self._parse_response(resp)
         return self._with_token_retry(_do)
 
-    def _get(self, uri, query_params=None, timeout=DEFAULT_TIMEOUT):
+    def _get(self, uri, query_params=None, timeout=DEFAULT_TIMEOUT, *, refresh_token=True):
         """发送 GET 请求。
 
         自动添加 nonce、生成签名、发送请求、解析响应。
@@ -375,7 +383,7 @@ class DriverAPI:
                 raise RuntimeError(f"无法连接 {self.base_url}: {e}") from e
             logger.info("【司机接口】响应 status=%d", resp.status_code)
             return self._parse_response(resp)
-        return self._with_token_retry(_do)
+        return self._with_token_retry(_do) if refresh_token else _do()
 
     def _with_token_retry(self, action):
         """执行请求，遇到 10301 Token无效时自动重新登录一次后重试。"""
@@ -434,8 +442,13 @@ class DriverAPI:
                         continue
                 else:
                     detail = _exception_summary(exc)
-                raise RuntimeError(f"司机{phase}未确认成功（{detail}），停止；"
-                                   "不使用旧验证码登录，不下单或支付") from None
+                if isinstance(exc, DriverLoginTransportError):
+                    exc.args = (f"司机{phase}未确认成功（{detail}），停止；"
+                                "不使用旧验证码登录，不下单或支付",)
+                    # 保留分类和脱敏文案；局部重试耗尽不能升级为整例重试。
+                    raise exc from None
+                raise DriverLoginError(f"司机{phase}未确认成功（{detail}），停止；"
+                                       "不使用旧验证码登录，不下单或支付") from None
 
     def login(self):
         """司机登录获取 token。
@@ -448,9 +461,9 @@ class DriverAPI:
         :raises: RuntimeError 当手机号/验证码未配置或登录失败时
         """
         if not self.mobile:
-            raise RuntimeError("司机手机号未配置，请在 config/JRYG_settings.yaml driver.mobile 设置")
+            raise DriverLoginError("司机手机号未配置，请在 config/JRYG_settings.yaml driver.mobile 设置")
         if not self.code:
-            raise RuntimeError("司机验证码未配置，请在 config/JRYG_settings.yaml driver.code 设置")
+            raise DriverLoginError("司机验证码未配置，请在 config/JRYG_settings.yaml driver.code 设置")
 
         logger.info("【司机接口】登录: mobile=%s", self.mobile)
 
@@ -480,7 +493,7 @@ class DriverAPI:
         sign_info = (data.get("data") or {}).get("sign_info") or {}
         token = sign_info.get("access_token")
         if not token:
-            raise RuntimeError(f"司机登录成功但未获取 token，响应 keys={list(data.keys())}")
+            raise DriverLoginError("司机登录响应未返回有效token，停止，不下单或支付")
 
         login_data = data.get("data") or {}
         driver_info = login_data.get("driver_info")
@@ -488,7 +501,7 @@ class DriverAPI:
         if (type(driver_id) not in (int, str) or not str(driver_id).isdigit() or int(driver_id) <= 0):
             self.token = None
             self.driver_id = None
-            raise RuntimeError("司机登录未返回有效司机 driver_id；当前接口辅助不能确认该账号可出车，"
+            raise DriverLoginError("司机登录未返回有效司机 driver_id；当前接口辅助不能确认该账号可出车，"
                                "停止，不进行乘客支付或下单。请检查 driver.mobile 的司机注册、审核及绑定状态")
         self.driver_id = int(driver_id)
         self.token = token
@@ -927,13 +940,15 @@ class DriverAPIFlow:
     def prepare(self):
         """下单前仅登录和检查遗留订单，不出车、不启动 Socket。"""
         self.api.initial_location()
+        self.last_phase = "login"
         self.api.login()
+        self.last_phase = "prepared"
         for response, allow_empty in ((self.api.get_serving_order(), False),
                                       (self.api._get(PATH_POLLING, {"order_type": "0"}), True)):
             old_order = self._order_number(response, allow_empty=allow_empty)
             if old_order:
                 self.completed_before_run.add(str(old_order))
-                raise RuntimeError("司机存在遗留或已派发订单，保留现场，不接续、不取消、不重新下单")
+                raise DriverExistingOrderError("司机存在遗留或已派发订单，阻断新单；保留现场，不接续、不取消")
         self.api.order_no = None
         self._prepared = True
         self.last_phase = "prepared"
@@ -1025,6 +1040,29 @@ class DriverAPIFlow:
             self._cash_attempted = True
             self.api._post(PATH_SERVICE_CHANGE, {"order_no": self.order_no,
                            "service_status": STATUS_CONFIRM, "latitude": end_lat, "longitude": end_lng})
+
+    def query_bound_order_status(self):
+        """单次只读诊断，不出车/接单/提交账单/收款/重新登录，也不修改完成凭据。"""
+        bound = self.bound_order_no if isinstance(self.bound_order_no, str) and self.bound_order_no.strip() else None
+        snapshot = {"order_no": bound, "resolution": "unknown", "source": "unavailable",
+                    "order_status": None, "pay_status": None}
+        if not bound or self.order_no != bound or self.awaiting_new_order:
+            return snapshot
+        try:
+            response = self.api._get(PATH_TRIP_DETAIL, {"order_no": bound},
+                                     timeout=min(DEFAULT_TIMEOUT, 10), refresh_token=False)
+            if not isinstance(response, dict) or type(response.get("code")) is not int or response["code"] not in (10000, 0, 200):
+                return snapshot
+            order = self._detail_order(response, ("order_status", "pay_status"), "只读行程回查")
+            values = [order["order_status"], order["pay_status"]]
+            if any(isinstance(value, bool) or not re.fullmatch(r"\d{1,3}", str(value)) for value in values):
+                return snapshot
+            status, paid = map(int, values)
+            snapshot.update(order_status=status, pay_status=paid, source=PATH_TRIP_DETAIL,
+                            resolution="completed_paid" if status == 8 and paid == 1 else "unresolved")
+        except Exception as exc:
+            logger.warning("【司机接口】绑定订单只读回查失败（%s），状态未知，禁止重付", type(exc).__name__)
+        return snapshot
 
     def wait_completed(self):
         if not self.bound_order_no or self.order_no != self.bound_order_no or self.awaiting_new_order:

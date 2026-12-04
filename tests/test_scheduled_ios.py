@@ -36,9 +36,9 @@ def sandbox(tmp_path, monkeypatch):
     monkeypatch.setattr(scheduled, "PYTHON", python)
     monkeypatch.setattr(scheduled, "ENTRY", entry)
     monkeypatch.setattr(scheduled, "REPORT_DIR", tmp_path / "report")
-    clock = SimpleNamespace(now=datetime(2026, 11, 5, 9, 50))
+    clock = SimpleNamespace(now=datetime(2026, 11, 5, 6, 0))
 
-    class TestClock:
+    class TestClock(datetime):
         @staticmethod
         def now():
             return clock.now
@@ -55,10 +55,10 @@ def sandbox(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("hour,minute,second,expected", [
-    (9, 49, 59, False), (9, 50, 0, True), (9, 59, 59, True),
+    (5, 55, 0, False), (5, 59, 59, False), (6, 0, 0, True),
+    (6, 9, 59, True), (6, 10, 0, False), (9, 50, 0, False),
     (10, 0, 0, False), (15, 0, 0, False), (0, 0, 0, False),
-    (14, 28, 0, False), (10, 0, 0, False), (14, 10, 0, False),
-    (10, 50, 0, False),
+    (14, 28, 0, False), (14, 10, 0, False), (10, 50, 0, False),
 ])
 def test_schedule_window_no_late_payments(hour, minute, second, expected):
     # 调度窗口无延迟支付
@@ -154,7 +154,7 @@ def test_crashed_previous_batch_not_repeated(sandbox):
 def test_following_day_runs_new_batch_once(sandbox):
     # 次日运行新批次一次
     assert scheduled.run_scheduled() == 0
-    sandbox.now = datetime(2026, 11, 6, 9, 50)
+    sandbox.now = datetime(2026, 11, 6, 6, 0)
     assert scheduled.run_scheduled() == 0
     assert scheduled.execute_batch.call_count == 2
 
@@ -191,6 +191,76 @@ def test_default_cli_only_reads_mac_state(sandbox, monkeypatch):
     scheduled.execute_batch.assert_not_called()
     scheduled.awake_for_run.assert_not_called()
     assert not scheduled.REPORT_DIR.exists()
+
+
+@pytest.mark.parametrize("now,expected", [
+    (datetime(2026, 12, 4, 10, 29, 59), False),
+    (datetime(2026, 12, 4, 10, 30), True),
+    (datetime(2026, 12, 4, 10, 39, 59), True),
+    (datetime(2026, 12, 4, 10, 40), False),
+    (datetime(2026, 12, 5, 10, 30), False),
+    (datetime(2027, 12, 4, 10, 30), False),
+])
+def test_once_window_rejects_early_late_and_future_dates(now, expected):
+    assert scheduled.in_schedule_window(now, datetime(2026, 12, 4, 10, 30)) is expected
+
+
+@pytest.mark.parametrize("value", ["bad", "2026-12-04", "2026-12-04T10:30:00",
+                                 "2026-12-04T10:30+08:00"])
+def test_once_cli_rejects_invalid_time_without_business(sandbox, monkeypatch, value):
+    monkeypatch.setattr(scheduled.sys, "platform", "darwin")
+    monkeypatch.setattr(scheduled.os, "getuid", lambda: 501)
+    with pytest.raises(SystemExit) as error:
+        scheduled.main(["--run", "--scheduled-at", value])
+    assert error.value.code == 2
+    scheduled.execute_batch.assert_not_called()
+    scheduled.mac_state.assert_not_called()
+
+
+def test_once_cli_only_runs_today_once_and_daily_remains_six(sandbox, monkeypatch):
+    monkeypatch.setattr(scheduled.sys, "platform", "darwin")
+    monkeypatch.setattr(scheduled.os, "getuid", lambda: 501)
+    sandbox.now = datetime(2026, 12, 4, 10, 30)
+    args = ["--run", "--scheduled-at", "2026-12-04T10:30"]
+    assert scheduled.main(args) == 0
+    assert scheduled.main(args) == 0
+    scheduled.execute_batch.assert_called_once()
+    sandbox.now = datetime(2026, 12, 5, 6, 0)
+    assert scheduled.main(args) == 0
+    assert scheduled.execute_batch.call_count == 1
+    assert scheduled.main(["--run"]) == 0
+    assert scheduled.execute_batch.call_count == 2
+
+
+def test_once_preparation_past_window_does_not_start(sandbox):
+    sandbox.now = datetime(2026, 12, 4, 10, 30)
+
+    def prepare():
+        sandbox.now = datetime(2026, 12, 4, 10, 40)
+        return nullcontext()
+
+    scheduled.awake_for_run.side_effect = prepare
+    assert scheduled.run_scheduled(datetime(2026, 12, 4, 10, 30)) == 0
+    scheduled.execute_batch.assert_not_called()
+    assert not (scheduled.REPORT_DIR / "ios_schedule_result.json").exists()
+
+
+def test_once_cli_without_run_only_inspects(sandbox, monkeypatch):
+    monkeypatch.setattr(scheduled.sys, "platform", "darwin")
+    monkeypatch.setattr(scheduled.os, "getuid", lambda: 501)
+    assert scheduled.main(["--scheduled-at", "2026-12-04T10:30"]) == 0
+    scheduled.execute_batch.assert_not_called()
+    scheduled.awake_for_run.assert_not_called()
+
+
+def test_once_manifest_does_not_replace_daily_or_run_on_load():
+    path = Path(scheduled.__file__).with_name("com.jryg.hk-ios.once-20261204-1030.plist")
+    job = plistlib.loads(path.read_bytes())
+    assert job["Label"] != scheduled.LABEL
+    assert job["StartCalendarInterval"] == {"Month": 12, "Day": 4, "Hour": 10, "Minute": 30}
+    assert job["LaunchOnlyOnce"] is True
+    assert job["RunAtLoad"] is False and job["KeepAlive"] is False
+    assert job["ProgramArguments"][-3:] == ["--run", "--scheduled-at", "2026-12-04T10:30"]
 
 
 def test_corrupt_attempt_record_does_not_erase_or_run(sandbox, monkeypatch):
@@ -288,7 +358,7 @@ def test_launchd_manifest_no_immediate_run_or_failure_restart():
     path = Path(scheduled.__file__).with_name("com.jryg.hk-ios.daily.plist")
     job = plistlib.loads(path.read_bytes())
     assert job["Label"] == scheduled.LABEL
-    assert job["StartCalendarInterval"] == {"Hour": 9, "Minute": 50}
+    assert job["StartCalendarInterval"] == {"Hour": 6, "Minute": 0}
     assert job["RunAtLoad"] is False
     assert job["KeepAlive"] is False
     assert job["LimitLoadToSessionType"] == "Aqua"
@@ -310,7 +380,7 @@ def test_installer_update_guards_and_backup_precede_reload():
     assert 'plutil -extract StartCalendarInterval.Minute raw' in source
     assert 'CURRENT >= START && CURRENT < START + 10' in source
     assert source.count('outside_start_windows || exit 2') == 2
-    assert 'WAKE_TIME="09:45"' in source
+    assert 'WAKE_TIME="05:55"' in source
     assert '/usr/bin/sudo -n "$WAKE_HELPER" "$WAKE_TIME"' in source
     assert '/usr/bin/sudo /usr/bin/pmset' not in source
     assert 'osascript' not in source
@@ -351,7 +421,7 @@ def test_persistent_wake_authorization_is_single_command_and_root_owned():
     assert '/usr/bin/install -o root -g wheel -m 440 "$CANDIDATE" "$RULE"' in source
     assert '8#$PERMISSIONS & 8#022' in source
     assert '/usr/sbin/visudo -c -f "$CANDIDATE"' in source
-    assert '/usr/bin/sudo -n -l "$HELPER" 09:45' in source
+    assert '/usr/bin/sudo -n -l "$HELPER" 05:55' in source
     helper = path.with_name("JRYG_set_daily_wake.sh").read_text()
     assert '/usr/bin/pmset repeat wake MTWRFSU "$1:00"' in helper
     assert '不覆盖休眠、关机或其他唤醒设置' in helper

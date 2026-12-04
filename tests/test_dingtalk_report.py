@@ -230,7 +230,7 @@ def test_parent_batch_only_sends_success_after_final_report(tmp_path, monkeypatc
         return 0
 
     assert runner.run_batch(list(report.CASE_LABELS), [], run_case=run_case, report_dir=tmp_path) == expected
-    assert len(calls) == (1 if outcome == "interrupted" else len(report.CASE_LABELS))
+    assert len(calls) == (len(report.CASE_LABELS) if outcome == "success" else 1)
     result_file = next(tmp_path.glob("batches/*/batch_result.json"))
     result = json.loads(result_file.read_text())
     notification.assert_called_once_with(result_file)
@@ -240,6 +240,11 @@ def test_parent_batch_only_sends_success_after_final_report(tmp_path, monkeypatc
     report.requests.Session.assert_not_called()
     assert result["exit_code"] == expected
     assert all(row["status"] != "running" for row in result["cases"])
+    if outcome in ("failed", "setup_failed"):
+        assert result["cases"][0]["reason_code"] == "result_missing"
+        assert result["cases"][0]["blocks_new_orders"] is True
+        assert all(row["status"] == "not_run" and row["reason_code"] == "unresolved_bound_order"
+                   for row in result["cases"][1:])
 
 
 @pytest.mark.parametrize("failure", [RuntimeError("private-url"), KeyboardInterrupt()])
@@ -368,10 +373,10 @@ def batch_offline(monkeypatch):
     ("shape", 1, "result_invalid"), ("missing_order", 1, "missing_order"),
     ("empty_order", 1, "missing_order"), ("exception", 1, "runner_error"),
     ("skipped", 1, "skipped"), ("teardown", 1, "RuntimeError"),
-    ("result_failed", 2, "child_failed"),
+    ("result_failed", 2, "child_failed"), ("existing_order", 1, "existing_order"),
 ])
-def test_batch_failure_records_reason_and_runs_next_case(tmp_path, batch_offline, capsys, failure, expected_code, expected_reason):
-    # 批次失败记录原因并运行下一用例
+def test_batch_failure_records_reason_and_gates_next_case(tmp_path, batch_offline, capsys, failure, expected_code, expected_reason):
+    # 仅已明确不存在未解决订单的失败允许继续下一用例
     calls = []
 
     def run_case(case, args):
@@ -398,7 +403,8 @@ def test_batch_failure_records_reason_and_runs_next_case(tmp_path, batch_offline
                 result["exit_code"] = 2
             else:
                 phase = "teardown" if failure == "teardown" else "call"
-                reason_code = {"failed": "TimeoutError", "skipped": "skipped", "teardown": "RuntimeError"}[failure]
+                reason_code = {"failed": "TimeoutError", "skipped": "skipped", "teardown": "RuntimeError",
+                               "existing_order": "existing_order"}[failure]
                 result["failures"] = [{"phase": phase, "error_type": "TimeoutError", "reason_code": reason_code,
                                        "driver_phase": "destination", "reason": "private-token"}]
                 result["exit_code"] = code = 0 if failure == "skipped" else 1
@@ -407,7 +413,8 @@ def test_batch_failure_records_reason_and_runs_next_case(tmp_path, batch_offline
         return code
 
     assert runner.run_batch(["first.py", "second.py"], [], run_case=run_case, report_dir=tmp_path) == expected_code
-    assert calls == ["first.py", "second.py"]
+    blocked = expected_reason in ("result_missing", "result_invalid", "existing_order", "runner_error")
+    assert calls == (["first.py"] if blocked else ["first.py", "second.py"])
     saved = next(tmp_path.glob("batches/*/batch_result.json")).read_text()
     result = json.loads(saved)
     first, second = result["cases"]
@@ -416,16 +423,29 @@ def test_batch_failure_records_reason_and_runs_next_case(tmp_path, batch_offline
     assert first["reason_code"] == expected_reason
     assert first["reason"]
     assert first["finished_at"]
-    assert second["status"] == "passed"
-    assert second["exit_code"] == 0
-    batch_offline.assert_called_once_with(10)
+    if blocked:
+        assert first["blocks_new_orders"] is True and first["retry_safe"] is False
+        assert first["order_resolution"] == runner.unknown_order_resolution()
+        assert second["status"] == "not_run" and second["reason_code"] == "unresolved_bound_order"
+        assert second["source_case"] == "first.py"
+        batch_offline.assert_not_called()
+    else:
+        assert second["status"] == "passed"
+        assert second["exit_code"] == 0
+        batch_offline.assert_called_once_with(10)
     assert "private-token" not in saved + capsys.readouterr().out
 
 
 def test_batch_preserves_individual_exit_codes_and_first_failure(tmp_path, batch_offline):
     # 批次保留个体退出码和首个失败
     codes = iter([2, 1, 3])
-    assert runner.run_batch(["a.py", "b.py", "c.py"], [], run_case=lambda *_args: next(codes), report_dir=tmp_path) == 2
+
+    def run_case(case, args):
+        code = next(codes)
+        save_retryable_failure(args, exit_code=code, retry_safe=False)
+        return code
+
+    assert runner.run_batch(["a.py", "b.py", "c.py"], [], run_case=run_case, report_dir=tmp_path) == 2
     result = json.loads(next(tmp_path.glob("batches/*/batch_result.json")).read_text())
     assert [row["exit_code"] for row in result["cases"]] == [2, 1, 3]
     assert all(row["status"] == "failed" and row["reason"] for row in result["cases"])
@@ -436,7 +456,12 @@ def test_batch_interval_never_wakes_phone_after_wda_cleanup(tmp_path, batch_offl
     # 批次间隔在WDA清理后不唤醒电话
     client = Mock(side_effect=AssertionError("WDA has been cleaned up"))
     monkeypatch.setattr("ui_framework.JRYG_device_guard.wda.Client", client)
-    assert runner.run_batch(["a.py", "b.py"], [], run_case=lambda *_args: 1, report_dir=tmp_path) == 1
+
+    def run_case(case, args):
+        save_retryable_failure(args, retry_safe=False)
+        return 1
+
+    assert runner.run_batch(["a.py", "b.py"], [], run_case=run_case, report_dir=tmp_path) == 1
     client.assert_not_called()
     batch_offline.assert_called_once_with(10)
     assert "WDA就绪后自动唤醒" in capsys.readouterr().out
@@ -468,6 +493,7 @@ def test_batch_interruption_keeps_prior_failure_and_stops_next(tmp_path, batch_o
     def run_case(case, args):
         calls.append(case)
         if len(calls) == 1:
+            save_retryable_failure(args, exit_code=2, retry_safe=False)
             return 2
         if isinstance(interruption, BaseException):
             raise interruption
@@ -559,8 +585,14 @@ def test_batch_corrupt_failure_details_cannot_pass(tmp_path, batch_offline, brok
 
     assert runner.run_batch(["a.py", "b.py"], [], run_case=run_case, report_dir=tmp_path) == 1
     rows = json.loads(next(tmp_path.glob("batches/*/batch_result.json")).read_text())["cases"]
-    assert [row["status"] for row in rows] == ["failed", "passed"]
+    assert calls == ["a.py"]
+    assert [row["status"] for row in rows] == ["failed", "not_run"]
     assert rows[0]["reason_code"] == "result_invalid"
+    assert rows[0]["blocks_new_orders"] is True and rows[0]["retry_safe"] is False
+    assert rows[0]["order_resolution"] == runner.unknown_order_resolution()
+    assert rows[1]["reason_code"] == "unresolved_bound_order" and rows[1]["source_case"] == "a.py"
+    assert "private-token" not in json.dumps(rows)
+    batch_offline.assert_not_called()
 
 
 @pytest.mark.parametrize("actual_interrupt,expected", [(True, 130), (False, 2)])
@@ -614,43 +646,45 @@ def save_retryable_failure(args, **updates):
     return path
 
 
-@pytest.mark.parametrize("retry_passes", [True, False])
-def test_safe_failure_waits_five_seconds_retries_once_then_next_case(tmp_path, batch_offline, retry_passes):
-    # 安全失败等5秒重试一次后下一用例
+@pytest.mark.parametrize("success_attempt", [2, 3, None])
+def test_safe_failure_waits_five_seconds_with_at_most_two_retries_then_next_case(tmp_path, batch_offline, success_attempt):
+    # 安全失败每次等5秒，首次或第二次重试成功即停止，否则耗尽两次重试
     calls = []
     paths = []
 
     def run_case(case, args):
         calls.append((case, args))
-        if len(calls) == 2:
-            batch_offline.assert_called_once_with(5)
+        if case == "current.py" and len(calls) > 1:
+            assert [call.args[0] for call in batch_offline.call_args_list] == [5] * (len(calls) - 1)
             assert "--retry-reopen-app" in args
         else:
             assert "--retry-reopen-app" not in args
         path = save_retryable_failure(args)
         paths.append(path)
-        if case == "next.py" or (len(calls) == 2 and retry_passes):
+        if case == "next.py" or len(calls) == success_attempt:
             path.write_text(json.dumps({"exit_code": 0, "completed_orders": [{"order_no": "order-" + str(len(calls))}],
                                         "failures": [], "retry_safe": False}))
             return 0
         return 1
 
-    expected = 0 if retry_passes else 1
+    expected = 0 if success_attempt is not None else 1
+    retries = success_attempt - 1 if success_attempt is not None else 2
     assert runner.run_batch(["current.py", "next.py"], [], run_case=run_case, report_dir=tmp_path) == expected
-    assert [case for case, _args in calls] == ["current.py", "current.py", "next.py"]
+    assert [case for case, _args in calls] == ["current.py"] * (retries + 1) + ["next.py"]
     result = json.loads(next(tmp_path.glob("batches/*/batch_result.json")).read_text())
     current, following = result["cases"]
-    assert current["retry_count"] == 1
+    assert current["retry_count"] == retries
     assert current["exit_code"] == expected
-    assert [attempt["status"] for attempt in current["attempts"]] == ["failed", "passed" if retry_passes else "failed"]
+    statuses = ["failed"] * retries + ["passed" if success_attempt is not None else "failed"]
+    assert [attempt["status"] for attempt in current["attempts"]] == statuses
     assert current["attempts"][0]["reason"]
-    assert current["result"] == str(paths[1])
-    assert "_retry1_" in current["report"]
-    assert len(set(paths)) == 3
+    assert current["result"] == str(paths[retries])
+    assert f"_retry{retries}_" in current["report"]
+    assert len(set(paths)) == retries + 2
     assert all(path.exists() for path in paths)
     assert following["status"] == "passed"
-    assert [call.args[0] for call in batch_offline.call_args_list] == [5, 10]
-    assert result["max_retries"] == 1
+    assert [call.args[0] for call in batch_offline.call_args_list] == [5] * retries + [10]
+    assert result["max_retries"] == 2
     assert result["retry_delay_seconds"] == 5
 
 

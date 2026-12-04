@@ -29,7 +29,7 @@ def offline(monkeypatch):
 @pytest.fixture
 def sandbox(tmp_path, monkeypatch):
     monkeypatch.setattr(scheduled, "REPORT_DIR", tmp_path)
-    monkeypatch.setattr(scheduled, "datetime", SimpleNamespace(now=lambda: datetime(2026, 12, 3, 9, 50)))
+    monkeypatch.setattr(scheduled, "datetime", SimpleNamespace(now=lambda: datetime(2026, 12, 3, 6, 0)))
     python = tmp_path / "python"
     python.write_text("test-only")
     python.chmod(0o700)
@@ -181,7 +181,7 @@ def test_manual_parent_batch_does_not_send_success_report(tmp_path, monkeypatch)
 @pytest.mark.parametrize("explicit_marker", [False, True])
 def test_schedule_child_always_receives_notification_marker(tmp_path, monkeypatch, explicit_marker):
     monkeypatch.setattr(scheduled, "REPORT_DIR", tmp_path)
-    monkeypatch.setattr(scheduled, "datetime", SimpleNamespace(now=lambda: datetime(2026, 12, 3, 9, 50)))
+    monkeypatch.setattr(scheduled, "datetime", SimpleNamespace(now=lambda: datetime(2026, 12, 3, 6, 0)))
     child = Mock()
     child.wait.return_value = 0
     child.poll.return_value = 0

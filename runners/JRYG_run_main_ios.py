@@ -21,6 +21,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import sys
 import time
@@ -57,7 +58,12 @@ FAILURE_REASONS = {
     "child_failed": "用例或设备准备失败，详情见本例报告及终端日志",
     "dispatch_wait": "司机App保持接单中，等待期内未出现新订单；未接单，需核实真实派单或推送，不重新下单或付款",
     "passenger_state": "乘客真机登录或页面状态未确认；不是已证明的登录失败，保留现场，不整例重试",
-    "existing_order": "乘客App存在遗留订单，不能作为本场景新订单；保留现场，不自动取消、接续或付款",
+    "existing_order": "乘客或司机存在遗留订单，不能作为本场景新订单；保留现场，不自动取消、接续或付款",
+    "driver_login_transport": "司机登录请求传输失败，尚未确认登录完成；不整例重试",
+    "driver_login": "司机登录配置或响应未确认，禁止下单或支付；不整例重试",
+    "payment_sdk_transition_timeout": "支付SDK页面切换超时，不能确认支付执行结果；不重复提交付款",
+    "payment_result_unknown": "支付结果未确认，保留同一订单现场；不重新下单或付款",
+    "unresolved_bound_order": "前例订单未确认完成且已支付，停止后续新订单场景",
     "runner_error": "单例启动或结果核验异常",
     "interrupted": "用户或系统中断，停止后续用例",
     "app_crash": "App崩溃或异常退出，已记录现场并尝试重试",
@@ -65,7 +71,7 @@ FAILURE_REASONS = {
 }
 FAILURE_PHASES = {"setup": "准备阶段", "call": "执行阶段", "teardown": "清理阶段",
                   "collection": "收集阶段", "runner": "子任务阶段"}
-DRIVER_PHASES = {"login", "code", "offline", "online", "offer", "departure", "pickup",
+DRIVER_PHASES = {"login", "code", "offline", "prepared", "online", "offer", "departure", "pickup",
                  "onboard", "tail", "destination", "bill", "unpaid", "complete",
                  "cancelled", "network_location_error", "unknown"}
 
@@ -87,8 +93,40 @@ def failure_detail(phase, error_type="Exception", *, reason_code=None, driver_ph
     return detail
 
 
+def safe_order_no(value):
+    """订单号仅允许有限长度的标识符，禁止将接口正文或凭据写入汇总。"""
+    return value if type(value) is str and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value) else None
+
+
+def unknown_order_resolution(order_no=None):
+    return {"order_no": safe_order_no(order_no), "resolution": "unknown", "source": "unavailable",
+            "order_status": None, "pay_status": None}
+
+
+def validate_order_resolution(value):
+    """返回脱敏快照及是否合法；非法快照不能证明旧订单已解决。"""
+    if value is None:
+        return None, True
+    keys = {"order_no", "resolution", "source", "order_status", "pay_status"}
+    if (type(value) is not dict or set(value) != keys
+            or (value["order_no"] is not None and safe_order_no(value["order_no"]) is None)
+            or type(value["resolution"]) is not str
+            or value["resolution"] not in ("completed_paid", "unresolved", "unknown")
+            or type(value["source"]) is not str
+            or value["source"] not in ("/driverApi/order/tripDetail", "unavailable")
+            or any(value[key] is not None and type(value[key]) is not int
+                   for key in ("order_status", "pay_status"))):
+        return unknown_order_resolution(), False
+    if (value["resolution"] == "completed_paid"
+            and (value["order_no"] is None or value["source"] != "/driverApi/order/tripDetail"
+                 or value["order_status"] != 8 or value["pay_status"] != 1)):
+        return unknown_order_resolution(), False
+    return {key: value[key] for key in ("order_no", "resolution", "source", "order_status", "pay_status")}, True
+
+
 def check_batch_result(row, result_file, completed_orders):
     """核验单例文件和唯一完成凭据；失败原因分类重建，不透传异常或子例原文。"""
+    row.update(retry_safe=False, blocks_new_orders=False, order_resolution=None)
     try:
         result = json.loads(result_file.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -96,6 +134,15 @@ def check_batch_result(row, result_file, completed_orders):
     except (OSError, ValueError):
         row["reason_code"] = "result_invalid"
     else:
+        if isinstance(result, dict):
+            resolution, resolution_valid = validate_order_resolution(result.get("order_resolution"))
+            blocks_valid = type(result.get("blocks_new_orders", False)) is bool
+            row["order_resolution"] = resolution
+            row["blocks_new_orders"] = (not resolution_valid or not blocks_valid
+                                        or result.get("blocks_new_orders") is True
+                                        or (resolution is not None and resolution["resolution"] != "completed_paid"))
+            if row["blocks_new_orders"] and resolution is None:
+                row["order_resolution"] = unknown_order_resolution()
         if (not isinstance(result, dict) or type(result.get("exit_code")) is not int
                 or not isinstance(result.get("completed_orders"), list)
                 or not isinstance(result.get("failures", []), list)
@@ -112,12 +159,16 @@ def check_batch_result(row, result_file, completed_orders):
                                                    driver_phase=detail.get("driver_phase")))
             if failures:
                 row["failures"] = failures
+            if any(detail["reason_code"] == "existing_order" for detail in failures):
+                row["blocks_new_orders"] = True
+                row["order_resolution"] = unknown_order_resolution()
             records = result["completed_orders"]
             # 排除崩溃和服务异常的失败用例——这些不可安全重试
             has_service_error = any(
                 detail.get("reason_code") in SERVICE_ERROR_CODES
                 for detail in failures)
             row["retry_safe"] = (result.get("retry_safe") is True and not records and bool(failures)
+                                 and not row["blocks_new_orders"] and row["order_resolution"] is None
                                  and not has_service_error
                                  and row["exit_code"] == result["exit_code"] == 1
                                  and all(detail["phase"] == "call" and detail.get("driver_phase") == "online"
@@ -128,8 +179,10 @@ def check_batch_result(row, result_file, completed_orders):
             if row["exit_code"] != 0 or result["exit_code"] != 0 or failures:
                 row["exit_code"] = row["exit_code"] or result["exit_code"] or 1
                 row["reason_code"] = failures[0]["reason_code"] if failures else "child_failed"
+            elif row["blocks_new_orders"]:
+                row["reason_code"] = "completion_gate"
             elif (len(records) != 1 or not isinstance(records[0], dict)
-                  or not isinstance(records[0].get("order_no"), str) or not records[0]["order_no"].strip()):
+                  or safe_order_no(records[0].get("order_no")) is None):
                 row["reason_code"] = "missing_order"
             elif records[0]["order_no"] in completed_orders:
                 row["reason_code"] = "duplicate_order"
@@ -138,6 +191,8 @@ def check_batch_result(row, result_file, completed_orders):
                 completed_orders.add(order_no)
                 row.update(status="passed", order_no=order_no)
                 return
+    if row["reason_code"] in ("result_missing", "result_invalid"):
+        row.update(blocks_new_orders=True, order_resolution=unknown_order_resolution(), retry_safe=False)
     row["status"] = "failed"
     row["exit_code"] = row["exit_code"] or 1
     row["reason"] = "; ".join(detail["reason"] for detail in row.get("failures", [])) or FAILURE_REASONS[row["reason_code"]]
@@ -152,6 +207,34 @@ class CompletedOrderGate:
         self.interrupted = False
         self.retry_safe = False
         self.retry_reopen_app = retry_reopen_app
+        self.order_resolution = None
+        self.blocks_new_orders = False
+
+    def capture_failure_resolution(self, instance, error_type):
+        if error_type in ("PassengerExistingOrderError", "DriverExistingOrderError"):
+            self.order_resolution = unknown_order_resolution()
+            self.blocks_new_orders = True
+            self.retry_safe = False
+            return
+        driver = getattr(instance, "driver_ui", None)
+        bound_order = next((value for value in (getattr(driver, "bound_order_no", None),
+                                                getattr(driver, "order_no", None),
+                                                getattr(instance, "completed_order_no", None))
+                            if type(value) is str and value.strip()), None)
+        raw = getattr(instance, "order_resolution", None)
+        if raw is not None and type(raw) not in (dict, str, list, bool, int, float):
+            raw = None
+        resolution, valid = validate_order_resolution(raw)
+        at_risk = (bound_order is not None or getattr(instance, "new_order_attempted", False) is True
+                   or not valid or resolution is not None)
+        paid = (valid and resolution is not None and resolution["resolution"] == "completed_paid"
+                and (bound_order is None or resolution["order_no"] == bound_order))
+        if at_risk:
+            if resolution is None or (bound_order is not None and resolution["order_no"] != bound_order):
+                resolution = unknown_order_resolution(bound_order)
+            self.order_resolution = resolution
+            self.blocks_new_orders = not paid
+            self.retry_safe = False
 
     def pytest_keyboard_interrupt(self, excinfo):
         from _pytest.main import Interrupted
@@ -176,15 +259,20 @@ class CompletedOrderGate:
         if report.when == "call":
             instance = item.instance
             driver = getattr(instance, "driver_ui", None)
-            # 检测崩溃事件：如果有崩溃记录，标记为 app_crash
             app_crashes = getattr(instance, "_app_crashes", [])
-            has_crash = len(app_crashes) > 0
+            has_crash = isinstance(app_crashes, list) and bool(app_crashes)
+            completed = getattr(instance, "completed_order_no", None)
+            phase = getattr(driver, "last_phase", None)
             self.retry_safe = (getattr(instance, "retry_safe", False) is True
-                               and getattr(driver, "last_phase", None) == "online"
+                               and type(phase) is str and phase == "online"
                                and getattr(driver, "awaiting_new_order", False) is True
-                               and not getattr(instance, "completed_order_no", None)
-                               and not getattr(instance, "resuming_order", False)
-                               and not has_crash)  # 崩溃后不安全重试
+                               and not (type(completed) is str and completed.strip())
+                               and getattr(instance, "resuming_order", False) is not True
+                               and not has_crash)
+            if report.failed or report.skipped:
+                error_type = call.excinfo.typename if call.excinfo is not None else "Exception"
+                error_type = error_type if type(error_type) is str else "Exception"
+                self.capture_failure_resolution(instance, error_type)
         if report.failed or report.skipped:
             if report.when == "call" and any(detail["reason_code"] == "completion_gate" for detail in self.failures):
                 return
@@ -192,25 +280,36 @@ class CompletedOrderGate:
             driver = getattr(item.instance, "driver_ui", None)
             # 检测崩溃/服务异常
             app_crashes = getattr(instance, "_app_crashes", [])
-            if app_crashes:
-                crash_summary = "; ".join(
-                    f"{c.get('phase', '?')}: {c.get('detail', '?')}"
-                    for c in app_crashes)
+            if isinstance(app_crashes, list) and app_crashes:
                 self.failures.append(failure_detail(
                     report.when, "AppCrashError",
                     reason_code="app_crash",
                     driver_phase=getattr(driver, "last_phase", None)))
-                # 崩溃记录附加到 failure detail
-                self.failures[-1]["crash_detail"] = crash_summary
             else:
                 error_type = call.excinfo.typename if call.excinfo is not None else "Exception"
-                error_msg = str(call.excinfo.value) if call.excinfo else ""
+                error_value = getattr(call.excinfo, "value", "")
+                error_msg = str(error_value) if isinstance(error_value, (str, BaseException)) else ""
                 if error_type == "DriverDispatchTimeout":
                     error_type, reason_code = "TimeoutError", "dispatch_wait"
                     self.retry_safe = False
-                elif error_type in ("PassengerPageStateError", "PassengerExistingOrderError"):
+                elif error_type in ("PassengerPageStateError", "PassengerExistingOrderError", "DriverExistingOrderError"):
                     reason_code = "passenger_state" if error_type == "PassengerPageStateError" else "existing_order"
                     error_type = "RuntimeError"
+                    self.retry_safe = False
+                elif error_type == "DriverLoginTransportError":
+                    error_type, reason_code = "RuntimeError", "driver_login_transport"
+                    self.retry_safe = False
+                elif (error_type == "DriverLoginError"
+                      or (error_type == "DriverBusinessError"
+                          and type(getattr(driver, "last_phase", None)) is str
+                          and driver.last_phase == "login")):
+                    error_type, reason_code = "RuntimeError", "driver_login"
+                    self.retry_safe = False
+                elif error_type == "PaymentSDKTransitionTimeout":
+                    error_type, reason_code = "TimeoutError", "payment_sdk_transition_timeout"
+                    self.retry_safe = False
+                elif error_type == "PaymentResultTimeout":
+                    error_type, reason_code = "TimeoutError", "payment_result_unknown"
                     self.retry_safe = False
                 elif any(kw in error_msg for kw in ("服務暫時出現問題", "服务暂时出现问题",
                                                      "系統錯誤", "系统错误", "服务异常")):
@@ -323,20 +422,23 @@ def run_batch(case_files, extra_args, *, run_case=None, report_dir=None, platfor
                         if platform == "ios" and case_exit == 78 and attempt.get("reason_code") == "result_missing":
                             detail = failure_detail("setup", reason_code="wda_signing")
                             attempt.update(reason_code="wda_signing", reason=detail["reason"],
-                                           failures=[detail], retry_safe=False)
+                                           failures=[detail], retry_safe=False, blocks_new_orders=False,
+                                           order_resolution=None)
                     except Exception as exc:
                         detail = failure_detail("runner", type(exc).__name__, reason_code="runner_error")
                         attempt.update(status="failed", exit_code=attempt.get("exit_code") or 1,
-                                       reason_code="runner_error", reason=detail["reason"], failures=[detail], retry_safe=False)
+                                       reason_code="runner_error", reason=detail["reason"], failures=[detail], retry_safe=False,
+                                       blocks_new_orders=True, order_resolution=unknown_order_resolution())
                     attempt["finished_at"] = datetime.now().isoformat(timespec="seconds")
                     if (attempt["status"] == "failed" and attempt_number <= 2
-                            and platform == "ios" and attempt["retry_safe"]):
+                            and platform == "ios" and attempt["retry_safe"]
+                            and not attempt.get("blocks_new_orders")):
                         print(f"[重试] {attempt['reason']}；本轮已清理，等待5秒后重新打开App，"
                               f"重试当前用例{attempt_number}/2。", flush=True)
                         time.sleep(5)
                         continue
                     # 服务异常（App崩溃/服务端错误）暂停全部执行
-                    if (attempt["status"] == "failed"
+                    if (attempt["status"] == "failed" and not attempt.get("blocks_new_orders")
                             and attempt.get("reason_code") in SERVICE_ERROR_CODES):
                         pause = SERVICE_ERROR_PAUSE_SECONDS
                         print(f"[暂停] 检测到服务异常（{attempt.get('reason_code')}），"
@@ -368,6 +470,17 @@ def run_batch(case_files, extra_args, *, run_case=None, report_dir=None, platfor
                 else:
                     if exit_code == 0:
                         exit_code = row["exit_code"]
+                    if row.get("blocks_new_orders") is True:
+                        row["retry_note"] = "前例订单未确认完成且已支付，不重试当前用例，不启动后续场景"
+                        blocked_order = safe_order_no((row.get("order_resolution") or {}).get("order_no"))
+                        for pending in rows[index:]:
+                            pending.update(status="not_run", reason_code="unresolved_bound_order",
+                                           reason=FAILURE_REASONS["unresolved_bound_order"], source_case=row["case"])
+                            if blocked_order is not None:
+                                pending["blocked_order_no"] = blocked_order
+                        print(f"[失败] {row['reason']}；退出码{row['exit_code']}。{row['retry_note']}。", flush=True)
+                        print("[停止] 旧订单未解决，停止批次；后续场景保留为未运行，不重复下单或付款。", flush=True)
+                        break
                     if row.get("reason_code") == "wda_signing":
                         row["retry_note"] = "已确认订单用例尚未启动；签名配置需人工修复，不自动重试"
                         for pending in rows[index:]:
@@ -569,13 +682,17 @@ def run_tests(argv=None):
             exit_code = 130
         if exit_code == 0 and (len(gate.completed_orders) != 1 or gate.failures):
             exit_code = 1
-            print("[失败] 用例被跳过、存在阶段失败或没有完成订单，记录后继续批次下一例。")
+            print("[失败] 用例被跳过、存在阶段失败或没有完成订单，保存结果；父进程核验订单状态后决定是否停止批次。")
         if exit_code != 0 and not gate.failures:
             gate.failures.append(failure_detail("runner", reason_code="child_failed"))
         result_file = Path(options.batch_result)
         result_file.write_text(json.dumps({"exit_code": int(exit_code), "completed_orders": gate.completed_orders,
                                           "failures": gate.failures,
-                                          "retry_safe": gate.retry_safe and not gate.completed_orders and not gate.interrupted,
+                                          "order_resolution": gate.order_resolution,
+                                          "blocks_new_orders": gate.blocks_new_orders is True,
+                                          "retry_safe": (gate.retry_safe is True and not gate.completed_orders
+                                                         and not gate.interrupted and not gate.blocks_new_orders
+                                                         and gate.order_resolution is None),
                                           "reason": "; ".join(detail["reason"] for detail in gate.failures)},
                                           ensure_ascii=False, indent=2), encoding="utf-8")
 

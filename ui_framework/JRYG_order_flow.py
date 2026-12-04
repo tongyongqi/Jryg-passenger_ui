@@ -124,6 +124,8 @@ class TestOrderBase(iOSBase):
     def test_order_flow(self):
         """乘客 UI 下单 → 司机 UI 接单与滑动 → UI 确认账单与支付。"""
         self.completed_order_no = None
+        self.order_resolution = None
+        self.new_order_attempted = False
         self.retry_safe = False
         self._app_crashes = []  # 记录流转过程中的崩溃事件
         car_label = CAR_TYPE_LABELS.get(self.CAR_TYPE, self.CAR_TYPE)
@@ -140,7 +142,9 @@ class TestOrderBase(iOSBase):
 
         try:
             self._run_order_flow(tag, stop_after, car_label, pay_label)
-        except (RuntimeError, TimeoutError, AssertionError, OSError) as exc:
+        except Exception as exc:
+            # 在释放接口session之前回查；只做诊断，不恢复付款或把UI失败改成通过。
+            self._record_failed_order_resolution(tag)
             # 记录崩溃/异常现场
             self._ios_screenshot(
                 f"JRYG_{self.CAR_TYPE}_{self.PAYMENT}_exception.png")
@@ -155,6 +159,31 @@ class TestOrderBase(iOSBase):
             driver = getattr(self, "driver_ui", None)
             if getattr(driver, "backend", None) == "api":
                 driver.close()
+
+    def _record_failed_order_resolution(self, tag):
+        """失败后的有界只读诊断；没绑定订单或没有API后端时明确记录未知。"""
+        driver = getattr(self, "driver_ui", None)
+        bound = getattr(driver, "bound_order_no", None)
+        if not isinstance(bound, str) or not bound.strip():
+            bound = getattr(driver, "order_no", None)
+        bound = bound if isinstance(bound, str) and bound.strip() else None
+        if not bound and getattr(self, "new_order_attempted", False) is not True:
+            return
+        self.retry_safe = False
+        self.order_resolution = {"order_no": bound, "resolution": "unknown", "source": "unavailable",
+                                 "order_status": None, "pay_status": None}
+        if getattr(driver, "backend", None) == "api" and bound:
+            try:
+                snapshot = driver.query_bound_order_status()
+                if (isinstance(snapshot, dict) and snapshot.get("order_no") == bound
+                        and snapshot.get("resolution") in ("completed_paid", "unresolved", "unknown")
+                        and snapshot.get("source") in ("/driverApi/order/tripDetail", "unavailable")):
+                    self.order_resolution = {key: snapshot.get(key) for key in self.order_resolution}
+            except Exception as exc:
+                logger.warning("【%s】只读回查异常（%s），保留原失败，不重付", tag, type(exc).__name__)
+        logger.warning("【%s】失败后订单只读诊断：order=%s，resolution=%s；"
+                       "不重付、不接续；未确认完成时阻断后续新单", tag, bound,
+                       self.order_resolution["resolution"])
 
     def _run_order_flow(self, tag, stop_after, car_label="", pay_label=""):
         """实际订单流程实现，由 test_order_flow 包裹异常处理后调用。"""
@@ -178,7 +207,7 @@ class TestOrderBase(iOSBase):
             # 阶段 1：乘客端预清理
             # ============================================================
             logger.info("=" * 60)
-            logger.info("【阶段 1】乘客端：处理遗留订单")
+            logger.info("【阶段 1】乘客端：检查遗留订单；批次新单模式发现旧单即阻断，不取消或付款")
             logger.info("=" * 60)
             self._ui_cleanup_ongoing_order(tag)
 
@@ -203,10 +232,12 @@ class TestOrderBase(iOSBase):
                 logger.info(f"【{tag} 步骤 7】选择{pay_label}支付方式...")
                 self._ios_select_payment(tag, payment=self.PAYMENT)
                 self.retry_safe = False
+                self.new_order_attempted = True
                 ordered = self._click_call_and_check_login_then_retry(tag)
             else:
                 # 包車價的士：先点击确认呼叫，弹出预付页面后选择支付方式
                 self.retry_safe = False
+                self.new_order_attempted = True
                 ordered = self._charter_click_call_and_select_payment(tag)
 
             assert ordered, f"{tag} UI 下单失败"
@@ -334,7 +365,7 @@ class TestOrderBase(iOSBase):
                 break
             # 检测到"未完成訂單"弹窗 → 处理遗留订单后重试呼叫
             if result == "ongoing_order":
-                logger.warning(f"【{tag}】检测到'未完成訂單'弹窗，处理遗留订单...")
+                logger.warning(f"【{tag}】检测到'未完成訂單'弹窗，先核验新单保护；批次模式不点击去完成、不接续或付款")
                 self._ios_handle_unfinished_order_popup(tag)
                 if attempt + 1 < E.ESTIMATE_CALL_MAX_ATTEMPTS:
                     # 回首页重新配置起终点、选车型
@@ -379,7 +410,7 @@ class TestOrderBase(iOSBase):
                 logger.info(f"【{tag} 步骤 10】未检测到银行卡填写页面，继续等待下单结果")
         elif self.PAYMENT == "alipay":
             self._ios_pay(tag, payment="alipay", stage="submitted")
-            logger.info(f"【{tag} 步骤 10】Alipay HK预付已确认SUCCESS并返回App")
+            logger.info(f"【{tag} 步骤 10】Alipay HK页面显示支付成功，继续等待创建订单与最终到账核验")
 
         # 等待下单结果
         if self._ios_is_login_page():
@@ -472,7 +503,7 @@ class TestOrderBase(iOSBase):
 
                 # 遗留未完成订单 → 处理后重新下单
                 if result == "ongoing_order":
-                    logger.warning(f"【{tag}】检测到'未完成訂單'弹窗，处理遗留订单...")
+                    logger.warning(f"【{tag}】检测到'未完成訂單'弹窗，先核验新单保护；批次模式不点击去完成、不接续或付款")
                     self._ios_handle_unfinished_order_popup(tag)
                     if attempt < max_retry - 1:
                         self._ios_re_setup_from_current_page(
@@ -498,7 +529,7 @@ class TestOrderBase(iOSBase):
                 page_texts = self._ios_get_all_texts(self.client)
                 if any(("未完成" in t and ("訂單" in t or "订单" in t))
                        for t in page_texts):
-                    logger.warning(f"【{tag}】检测到'未完成訂單'弹窗，处理遗留订单...")
+                    logger.warning(f"【{tag}】检测到'未完成訂單'弹窗，先核验新单保护；批次模式不点击去完成、不接续或付款")
                     self._ios_handle_unfinished_order_popup(tag)
                     if attempt < max_retry - 1:
                         self._ios_re_setup_from_current_page(
