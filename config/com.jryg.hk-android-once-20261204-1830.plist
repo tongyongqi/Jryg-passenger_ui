@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.jryg.hk-android-once-20261204-1830</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/tongyongqi/Desktop/codebuddy-daima/JRYG_Passenger_UI_HK-android_副本/.venv/bin/python3</string>
+        <string>-u</string>
+        <string>-c</string>
+        <string>import datetime, os, pathlib, subprocess, sys, time
+project = pathlib.Path('/Users/tongyongqi/Desktop/codebuddy-daima/JRYG_Passenger_UI_HK-android_副本')
+zone = datetime.timezone(datetime.timedelta(hours=8))
+target = datetime.datetime(2026, 12, 4, 18, 30, tzinfo=zone).timestamp()
+if time.time() &gt;= target:
+    print('一次性任务已过执行时间，跳过，不补跑或重复付款')
+    sys.exit(0)
+os.chdir(project)
+for path in (project / '.venv/pyvenv.cfg', project / 'hk_passenger_android_main_flow.py', project / 'JRYG_run_hk.sh'):
+    with path.open('rb') as handle:
+        handle.read(1)
+print('权限预检通过，等待2026-12-04 18:30:00北京时间执行一次')
+time.sleep(max(0, target - time.time()))
+now = time.time()
+if not target &lt;= now &lt; target + 60:
+    print('已错过今天18:30，跳过，不延迟重跑')
+    sys.exit(0)
+state = subprocess.run(['/bin/launchctl', 'list', 'com.jryg.hk-android-six-scenarios'], capture_output=True, text=True)
+if '"PID"' in state.stdout:
+    print('每日任务正在执行，跳过本次任务，避免并发下单或付款')
+    sys.exit(0)
+print('一次性任务开始：', datetime.datetime.now(zone).isoformat())
+result = subprocess.call([str(project / '.venv/bin/python3'), str(project / 'hk_passenger_android_main_flow.py')], cwd=project)
+print('一次性任务结束：', datetime.datetime.now(zone).isoformat(), '退出码=', result, '不自动重试')
+sys.exit(result)</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>/Users/tongyongqi/Desktop/codebuddy-daima/JRYG_Passenger_UI_HK-android_副本</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin</string>
+        <key>TZ</key>
+        <string>Asia/Shanghai</string>
+    </dict>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <false/>
+    <key>StandardOutPath</key>
+    <string>/Users/tongyongqi/Desktop/codebuddy-daima/JRYG_Passenger_UI_HK-android_副本/logs/scheduled_once_20261204_1830_stdout.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/tongyongqi/Desktop/codebuddy-daima/JRYG_Passenger_UI_HK-android_副本/logs/scheduled_once_20261204_1830_stderr.log</string>
+</dict>
+</plist>

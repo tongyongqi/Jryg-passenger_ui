@@ -544,6 +544,10 @@ class TestOrderBase(AndroidBase):
         pay_label = PAYMENT_LABELS.get(self.PAYMENT, self.PAYMENT)
         logger.info(f"【{tag} 步骤 8】预付页面选择{pay_label}支付方式...")
         self._android_select_payment(tag, payment=self.PAYMENT)
+        if self.PAYMENT == "alipay":
+            from passenger_android_core.JRYG_alipay_result import payment_amount
+
+            self._alipay_expected_amount = payment_amount(self._android_get_all_texts(self.client))
         self._android_screenshot(f"JRYG_{self.CAR_TYPE}_{self.PAYMENT}_03_payment_selected.png")
 
         # 步骤 9：点击"確認支付並呼叫"

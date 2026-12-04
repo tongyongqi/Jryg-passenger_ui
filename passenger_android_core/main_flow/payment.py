@@ -327,9 +327,62 @@ class AndroidPaymentMixin:
         self._wait(finished, "Android 支付结果未确认，禁止冒充通过", timeout=45)
         self._click_text(["打開", "打开"], exact=True, required=False)
 
+    _android_alipay_result = HKAndroidPaymentMixin._android_alipay_result
     _android_wait_and_click_alipay_pay_now = HKAndroidPaymentMixin._android_wait_and_click_alipay_pay_now
     _android_wait_and_close_safari_alert = HKAndroidPaymentMixin._android_wait_and_close_safari_alert
     _android_complete_alipay_payment = HKAndroidPaymentMixin._android_complete_alipay_payment
+
+    def _android_alipay_bound_order(self):
+        """仅接受已提交后付且乘客、调度及司机会话一致的非旧订单。"""
+        if self.CAR_TYPE != "meter" or getattr(self, "_postpaid_submission_started", False) is not True:
+            return None
+        order_no = getattr(self, "current_order_no", None)
+        api = getattr(self, "driver_api", None)
+        if (not isinstance(order_no, str) or not re.fullmatch(r"[A-Z0-9]{12}", order_no)
+                or not re.search(r"[A-Z]", order_no) or not re.search(r"[0-9]", order_no)
+                or order_no != getattr(self, "_api_bound_order_no", None)
+                or order_no != getattr(api, "order_no", None)
+                or order_no in getattr(self, "_completed_orders_before_run", set())):
+            return None
+        return order_no
+
+    def _android_alipay_same_order_paid(self, tag):
+        """复用已登录司机会话查询tripDetail；不找历史单、不登录或提交收款。"""
+        order_no = self._android_alipay_bound_order()
+        if not order_no:
+            return False
+        try:
+            detail = self.driver_api.get_trip_detail(order_no)
+        except Exception:
+            logger.warning("【%s】Alipay同订单只读查询暂未确认，保留提交标记，不重复付款", tag)
+            return False
+        return (isinstance(detail, dict) and detail.get("order_no") == order_no
+                and type(detail.get("order_status")) is int and detail["order_status"] == 8
+                and type(detail.get("pay_status")) is int and detail["pay_status"] == 1)
+
+    def _android_alipay_return_to_app(self, tag, *, allow_unconfirmed=False):
+        """渠道成功后返回App；结果未知时仅允许可靠绑定后付单返回继续只读核验。"""
+        from passenger_android_core.JRYG_alipay_result import BROWSER_PACKAGES
+
+        if allow_unconfirmed and not self._android_alipay_bound_order():
+            return False
+        driver = self.client.driver
+        if driver.current_package == E.PASSENGER_BUNDLE_ID:
+            return True
+        if driver.current_package not in BROWSER_PACKAGES:
+            return False
+        texts = self._android_get_all_texts(self.client)
+        for label in ("打開", "打开"):
+            if any(text.strip() == label for text in texts):
+                if self._android_open_passenger_dialog(label) is True:
+                    self._wait(lambda: driver.current_package == E.PASSENGER_BUNDLE_ID,
+                               "Alipay返回乘客App未确认，停止，不重复支付", timeout=10)
+                    return True
+        self.client.app_activate(E.PASSENGER_BUNDLE_ID)
+        self._wait(lambda: driver.current_package == E.PASSENGER_BUNDLE_ID,
+                   "Alipay切回乘客App未确认，停止，不重复支付", timeout=10)
+        logger.info("【%s】已返回乘客App；仅继续结果查询，不点击支付或重新下单", tag)
+        return True
 
     def _android_open_passenger_dialog(self, label):
         """标题确认返回乘客App，按原生确认按钮ID排除同文案子节点。"""

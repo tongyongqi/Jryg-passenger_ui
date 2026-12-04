@@ -32,6 +32,10 @@ class HKAndroidPaymentMixin:
         if stage not in ("postpaid", "submitted"):
             raise ValueError(f"{tag}: 支付阶段只能为postpaid或submitted")
         if stage == "postpaid":
+            if payment == "alipay":
+                from .JRYG_alipay_result import payment_amount
+
+                self._alipay_expected_amount = payment_amount(self._android_get_all_texts(self.client))
             self._android_select_postpaid_channel(tag, payment)
         if payment == "bankcard":
             submitted = self._android_fill_bank_card_form(tag)
@@ -75,64 +79,96 @@ class HKAndroidPaymentMixin:
                 self.client.click(196, 789)
         time.sleep(5)
 
-    def _android_wait_and_click_alipay_pay_now(self, tag, wait_seconds=90):
-        """慢网络下有界等待可用付款控件，期间关闭重复弹窗；只发出一次付款点击。
+    def _android_alipay_result(self, tag, deadline):
+        """优先识别失败；多源页面结果未知时只查询明确绑定的同单支付终态。"""
+        from .JRYG_alipay_result import read_page_result
 
-        空白页、控件未出现/禁用、取树失败可继续等；点击响应异常只等待支付结果。
-        90秒为加载与弹窗清理的共同预算，不重新下单、刷新页面或使用固定坐标。
-        沙箱环境可能自动支付成功（直接显示SUCCESS），此时跳过Pay Now点击。
-        """
+        try:
+            texts = self._android_get_all_texts(self.client)
+        except Exception:
+            texts = []
+        now = time.monotonic()
+        use_visual = now >= getattr(self, "_alipay_next_visual_probe", 0)
+        status, source = read_page_result(
+            self.client, texts, deadline=deadline, use_visual=use_visual,
+            expected_amount=getattr(self, "_alipay_expected_amount", None))
+        if use_visual:
+            self._alipay_next_visual_probe = time.monotonic() + 10
+        if status == "failure":
+            self._android_screenshot("alipay_payment_failed.png")
+            raise RuntimeError(f"{tag}: Alipay HK支付失败、取消或结果冲突，停止流程")
+        query = getattr(self, "_android_alipay_same_order_paid", None)
+        if status == "unknown" and time.monotonic() < deadline and callable(query):
+            if query(tag) is True:
+                status, source = "success", "same_order_api"
+        if status == "success":
+            logger.info("【%s】Alipay支付结果已确认，证据来源=%s；不重复付款，最终同单核验保持不变", tag, source)
+        return status, source
+
+    def _android_wait_and_click_alipay_pay_now(self, tag, wait_seconds=90):
+        """空WebView也先探测成功结果；弹窗清理分段等待，付款仅提交一次。"""
         deadline = time.monotonic() + wait_seconds
-        next_log = time.monotonic()
         logger.info(f"【{tag}】等待Alipay HK支付页加载，最多{wait_seconds}秒，不重复确认支付")
         while time.monotonic() < deadline:
+            result = self._android_alipay_result(tag, deadline)
+            if result[0] == "success":
+                return result
+            if getattr(self, "_alipay_pay_now_submitted", False):
+                return None
             remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
             try:
-                self._android_wait_and_close_safari_alert(tag, wait_seconds=remaining)
-            except TimeoutError as exc:
-                self._android_screenshot("alipay_page_load_timeout.png")
-                raise TimeoutError(f"{tag}: 等待Alipay HK支付页超时（{wait_seconds}秒）：{exc}") from exc
+                self._android_wait_and_close_safari_alert(tag, wait_seconds=min(12, remaining))
+            except TimeoutError:
+                continue
             if time.monotonic() >= deadline:
                 break
-            # 沙箱环境可能自动支付成功，直接显示SUCCESS
-            try:
-                texts = self._android_get_all_texts(self.client)
-                if any(re.search(r"\bSUCCESS\b", t, re.IGNORECASE) for t in texts):
-                    logger.info(f"【{tag}】Alipay HK沙箱已自动支付成功（SUCCESS），跳过Pay Now点击")
-                    return
-            except Exception:
-                pass
+            result = self._android_alipay_result(tag, deadline)
+            if result[0] == "success":
+                return result
+            self._alipay_pay_now_submitted = True
             try:
                 if self._android_safari_click_by_text("Pay Now", 196, 460, allow_fallback=False):
-                    return
+                    return None
+                self._alipay_pay_now_submitted = False
             except AlipayPaymentTapUncertainError:
-                logger.warning(f"【{tag}】Pay Now点击已发出但响应未确认，仅等待SUCCESS，不重复点击")
-                return
-            if time.monotonic() >= next_log:
-                logger.info(f"【{tag}】Alipay HK支付页加载中，等待Pay Now可用，剩余{max(0, deadline - time.monotonic()):.0f}秒")
-                next_log = time.monotonic() + 10
+                logger.warning(f"【{tag}】Pay Now点击已发出但响应未确认，仅查询结果，不重复点击")
+                return None
             time.sleep(min(1, max(0, deadline - time.monotonic())))
         self._android_screenshot("alipay_page_load_timeout.png")
         raise TimeoutError(f"{tag}: 等待Alipay HK Pay Now超时（{wait_seconds}秒），未点击付款")
 
     def _android_complete_alipay_payment(self, tag, *, return_home=True):
-        """先等待Safari支付页加载并点击一次Pay Now，再确认SUCCESS并返回商户/App。"""
-        self._android_wait_and_click_alipay_pay_now(tag)
-        time.sleep(5)
-        for _ in range(15):
-            texts = self._android_get_all_texts(self.client)
-            if any(re.search(r"\b(?:FAILED|FAILURE|UNSUCCESSFUL|CANCELLED)\b", t, re.IGNORECASE)
-                   or any(kw in t for kw in ("支付失敗", "支付失败", "付款失敗", "付款失败", "支付已取消")) for t in texts):
-                self._android_screenshot("alipay_payment_failed.png")
-                raise RuntimeError(f"{tag}: Alipay HK支付失败或取消，停止流程")
-            if any(re.search(r"\bSUCCESS\b", t, re.IGNORECASE) for t in texts):
-                logger.info(f"【{tag}】Alipay HK页面确认SUCCESS，待司机同订单到账核验")
+        """渠道多源确认或同单只读兜底；返回App不等于已支付，不重新提交。"""
+        self._alipay_next_visual_probe = 0
+        self._alipay_return_attempted = False
+        scope = (getattr(self, "current_order_no", None), return_home)
+        if getattr(self, "_alipay_submission_scope", None) != scope:
+            self._alipay_pay_now_submitted = False
+            self._alipay_submission_scope = scope
+        result = self._android_wait_and_click_alipay_pay_now(tag)
+        deadline = time.monotonic() + 90
+        while not result or result[0] != "success":
+            if time.monotonic() >= deadline:
+                self._android_screenshot("alipay_payment_unconfirmed.png")
+                raise TimeoutError(f"{tag}: Alipay HK支付未确认SUCCESS或同单已支付，停止，不重复付款")
+            result = self._android_alipay_result(tag, deadline)
+            if result[0] == "success":
                 break
-            self._android_wait_and_close_safari_alert(tag)
-            time.sleep(2)
-        else:
-            self._android_screenshot("alipay_payment_unconfirmed.png")
-            raise TimeoutError(f"{tag}: Alipay HK支付未确认SUCCESS，不返回首页冒充成功")
+            return_app = getattr(self, "_android_alipay_return_to_app", None)
+            if not self._alipay_return_attempted and callable(return_app):
+                self._alipay_return_attempted = return_app(tag, allow_unconfirmed=True) is True
+            try:
+                self._android_wait_and_close_safari_alert(tag, wait_seconds=min(12, max(0, deadline - time.monotonic())))
+            except TimeoutError:
+                pass
+            time.sleep(min(2, max(0, deadline - time.monotonic())))
+        return_app = getattr(self, "_android_alipay_return_to_app", None)
+        if callable(return_app) and return_app(tag) is True:
+            if return_home:
+                self._android_back_to_home(tag)
+            return
         time.sleep(2)
         for _ in range(3):
             texts = self._android_get_all_texts(self.client)

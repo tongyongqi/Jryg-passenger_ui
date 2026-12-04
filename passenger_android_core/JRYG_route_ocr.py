@@ -13,8 +13,8 @@ import time
 BASE_DIR = Path(__file__).resolve().parents[1]
 
 
-def recognize_map(image_path, map_bottom):
-    """调用macOS Vision识别地图区域文字。"""
+def recognize_map(image_path, map_bottom, *, timeout=30):
+    """调用macOS Vision识别指定区域文字，允许调用方限制剩余预算。"""
     if sys.platform != "darwin" or not shutil.which("xcrun"):
         raise RuntimeError("Canvas路线核验需要macOS Vision及Xcode命令行工具，未跳过路线核验")
     project_key = hashlib.sha256(str(BASE_DIR.resolve()).encode()).hexdigest()[:16]
@@ -23,7 +23,7 @@ def recognize_map(image_path, map_bottom):
     try:
         result = subprocess.run(
             ["xcrun", "swift", "-module-cache-path", str(cache), str(BASE_DIR / "tools/JRYG_vision_ocr.swift"),
-             str(image_path), str(map_bottom)], capture_output=True, text=True, timeout=30, check=True)
+             str(image_path), str(map_bottom)], capture_output=True, text=True, timeout=timeout, check=True)
     except subprocess.CalledProcessError as exc:
         raise RuntimeError(f"地图OCR执行失败，未继续呼叫：{(exc.stderr or '').strip()[:1000]}") from exc
     observations = json.loads(result.stdout)

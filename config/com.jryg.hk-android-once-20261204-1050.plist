@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.jryg.hk-android-once-20261204-1050</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>-c</string>
+        <string>target=$(/bin/date -j -f '%Y-%m-%d %H:%M:%S' '2026-12-04 10:50:00' '+%s') || exit 2; now=$(/bin/date '+%s'); if [ "$now" -ge "$target" ]; then printf '%s\n' '一次性任务已过执行时间，跳过，不补跑或重复付款'; exit 0; fi; printf '%s\n' '等待2026-12-04 10:50:00执行一次'; /bin/sleep "$((target - now))" || exit 2; now=$(/bin/date '+%s'); if [ "$(/bin/date '+%Y-%m-%d')" != '2026-12-04' ] || [ "$now" -lt "$target" ] || [ "$now" -ge "$((target + 60))" ]; then printf '%s\n' '已错过今天10:50，跳过，不延迟重跑'; exit 0; fi; state=$(/bin/launchctl list com.jryg.hk-android-six-scenarios 2&gt;/dev/null); if printf '%s' "$state" | /usr/bin/grep -q '"PID"'; then printf '%s\n' '每日任务正在执行，跳过一次性运行，避免并发下单或付款'; exit 0; fi; printf '一次性任务开始：%s\n' "$(/bin/date '+%Y-%m-%d %H:%M:%S %Z')"; '/Users/tongyongqi/Desktop/codebuddy-daima/JRYG_Passenger_UI_HK-android_副本/.venv/bin/python3' '/Users/tongyongqi/Desktop/codebuddy-daima/JRYG_Passenger_UI_HK-android_副本/hk_passenger_android_main_flow.py'; result=$?; printf '一次性任务结束：%s，退出码=%s，不自动重试\n' "$(/bin/date '+%Y-%m-%d %H:%M:%S %Z')" "$result"; exit "$result"</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>/Users/tongyongqi/Desktop/codebuddy-daima/JRYG_Passenger_UI_HK-android_副本</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin</string>
+        <key>TZ</key>
+        <string>Asia/Shanghai</string>
+    </dict>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <false/>
+    <key>StandardOutPath</key>
+    <string>/Users/tongyongqi/Desktop/codebuddy-daima/JRYG_Passenger_UI_HK-android_副本/logs/scheduled_once_20261204_1050_stdout.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/tongyongqi/Desktop/codebuddy-daima/JRYG_Passenger_UI_HK-android_副本/logs/scheduled_once_20261204_1050_stderr.log</string>
+</dict>
+</plist>
