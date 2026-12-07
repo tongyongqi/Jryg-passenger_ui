@@ -115,6 +115,21 @@ def build_hint():
 
 # ============================== HTTP 请求 ==============================
 
+def _urlopen_retry(req, timeout=15, max_retries=3):
+    """带重试的 urlopen，应对代理虚拟 IP 间歇性超时。
+    返回 (status, body_bytes) 元组。"""
+    last_err = None
+    for attempt in range(1, max_retries + 1):
+        try:
+            with urlopen(req, timeout=timeout) as resp:
+                return resp.status, resp.read()
+        except (TimeoutError, OSError) as e:
+            last_err = e
+            if attempt < max_retries:
+                time.sleep(2 * attempt)
+    raise last_err
+
+
 def post_form(path, body, token=None):
     """原生表单POST（带签名）"""
     params = dict(body)
@@ -135,8 +150,8 @@ def post_form(path, body, token=None):
     if token:
         headers["Cookie"] = f"yg_access_token={token}"
     req = Request(f"{BASE}{path}", data=form_data.encode(), headers=headers, method="POST")
-    with urlopen(req, timeout=15) as resp:
-        return resp.read().decode("utf-8", errors="replace")
+    _, body = _urlopen_retry(req)
+    return body.decode("utf-8", errors="replace")
 
 
 def get(path, params, token):
@@ -158,8 +173,8 @@ def get(path, params, token):
         "Cookie": f"yg_access_token={token}",
     }
     req = Request(f"{BASE}{path}?{query}", headers=headers, method="GET")
-    with urlopen(req, timeout=15) as resp:
-        return resp.read().decode("utf-8", errors="replace")
+    _, body = _urlopen_retry(req)
+    return body.decode("utf-8", errors="replace")
 
 
 def h5_post_json(path, payload, token, href):
@@ -182,8 +197,8 @@ def h5_post_json(path, payload, token, href):
         "Yg-Bundle-Version": APP_VERSION,
     }
     req = Request(f"{BASE}{path}", data=json_str.encode(), headers=headers, method="POST")
-    with urlopen(req, timeout=15) as resp:
-        return resp.status, resp.read().decode('utf-8', 'replace')
+    status, body = _urlopen_retry(req)
+    return status, body.decode('utf-8', 'replace')
 
 
 # ============================== 业务逻辑 ==============================

@@ -244,22 +244,90 @@ def login_password(base_url: str, username: str, explicit: Optional[str] = None)
     return password
 
 
+def _resolve_jenkins_real_ip(base_url: str) -> Optional[str]:
+    """当域名解析到代理虚拟 IP（198.18.x.x）时，尝试解析出真实公网 IP。
+
+    返回 "http://真实IP:端口" 或 None（无法解析时）。
+    """
+    import socket
+    from urllib.parse import urlparse
+    parsed = urlparse(base_url)
+    host = parsed.hostname
+    if not host:
+        return None
+
+    # 1. 先看本地 DNS 是否直接返回了非虚拟 IP
+    try:
+        addrs = socket.getaddrinfo(host, None)
+        for af, _, _, _, sa in addrs:
+            ip = sa[0]
+            if not ip.startswith("198.18.") and not ip.startswith("127.") and not ip.startswith("::"):
+                port = parsed.port or (443 if parsed.scheme == "https" else 80)
+                return f"{parsed.scheme}://{ip}:{port}"
+    except socket.gaierror:
+        pass
+
+    # 2. 本地 DNS 返回了代理虚拟 IP（198.18.x.x），用 DNS-over-HTTPS 查真实 IP
+    try:
+        import json as _json
+        doh_resp = requests.get(
+            f"https://dns.alidns.com/resolve?name={host}&type=A",
+            timeout=5, headers={"Accept": "application/dns-json"})
+        if doh_resp.status_code == 200:
+            doh_data = doh_resp.json()
+            for answer in doh_data.get("Answer", []):
+                if answer.get("type") == 1:  # A record
+                    ip = answer.get("data", "")
+                    if ip and not ip.startswith("198.18.") and not ip.startswith("127."):
+                        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+                        return f"{parsed.scheme}://{ip}:{port}"
+    except Exception:
+        pass
+
+    return None
+
+
 def build_session(base_url: str, username: str, password: str) -> requests.Session:
-    """创建已认证的 Jenkins HTTP 会话，验证账号密码是否正确。"""
+    """创建已认证的 Jenkins HTTP 会话，验证账号密码是否正确。
+
+    包含网络容错：当域名走代理虚拟 IP 导致连接 reset 时，
+    自动回退到直连真实公网 IP。
+    """
     session = requests.Session()
     session.auth = (username, password)
     session.headers.update({"Accept": "application/json", "User-Agent": "jryg-master-deployer/1.0"})
-    response = session.get(base_url.rstrip("/") + "/api/json",
-                           params={"tree": "mode"}, timeout=(5, 15))
-    if response.status_code == 401 or "/login" in response.url:
-        session.close()
-        raise JenkinsError("Jenkins 账号或密码错误")
-    if response.status_code == 403:
-        session.close()
-        raise JenkinsError("当前Jenkins账号无读取权限")
-    response.raise_for_status()
-    response.json()
-    return session
+
+    # 构建候选 URL 列表：原始 URL → 直连真实 IP
+    candidate_urls = [base_url.rstrip("/")]
+    real_ip_url = _resolve_jenkins_real_ip(base_url)
+    if real_ip_url and real_ip_url != candidate_urls[0]:
+        candidate_urls.append(real_ip_url)
+
+    last_error = None
+    for url in candidate_urls:
+        try:
+            response = session.get(url + "/api/json",
+                                   params={"tree": "mode"}, timeout=(10, 20))
+            if response.status_code == 401 or "/login" in response.url:
+                session.close()
+                raise JenkinsError("Jenkins 账号或密码错误")
+            if response.status_code == 403:
+                session.close()
+                raise JenkinsError("当前Jenkins账号无读取权限")
+            response.raise_for_status()
+            response.json()
+            # 成功则回写 base_url，后续所有请求都用可达的地址
+            if url != base_url.rstrip("/"):
+                print(f"  (通过直连回退地址连接: {url})")
+            session.base_url = url
+            return session
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
+            last_error = e
+            continue
+
+    if last_error:
+        raise ConnectionError(f"无法连接 Jenkins ({base_url})，已尝试 {len(candidate_urls)} 个地址，最后错误: {last_error}")
+    raise JenkinsError("无法连接 Jenkins，请检查网络")
 
 
 def local_name(tag: str) -> str:
@@ -376,7 +444,7 @@ def discover_jobs(session: requests.Session, base_url: str, include: str,
                 "defaultParameterValue[value],choices]]")
         try:
             resp = session.get(url + "api/json", params={"tree": tree},
-                               timeout=(3, 8))
+                               timeout=(10, 20))
             resp.raise_for_status()
             parameters, choices = _params_from_json(resp.json())
             if parameters:
@@ -384,7 +452,7 @@ def discover_jobs(session: requests.Session, base_url: str, include: str,
         except (requests.RequestException, ValueError):
             pass
         # 回退到 config.xml
-        resp = session.get(url + "config.xml", timeout=(3, 10))
+        resp = session.get(url + "config.xml", timeout=(10, 20))
         resp.raise_for_status()
         parameters, choices = parameter_definitions(resp.content)
         return JenkinsJob(name, url, parameters, choices)
@@ -394,7 +462,7 @@ def discover_jobs(session: requests.Session, base_url: str, include: str,
     pool = ThreadPoolExecutor(max_workers=12)
     futures = {pool.submit(read_job, item): item["name"] for item in selected}
     try:
-        for completed, future in enumerate(as_completed(futures, timeout=60), 1):
+        for completed, future in enumerate(as_completed(futures, timeout=120), 1):
             name = futures[future]
             try:
                 job = future.result()
@@ -410,7 +478,7 @@ def discover_jobs(session: requests.Session, base_url: str, include: str,
             if progress:
                 progress(f"读取参数 {completed}/{total}：{name}")
     except FutureTimeoutError:
-        reason = "服务配置加载超过60秒，未完成的作业不可选择；请检查网络后重新加载"
+        reason = "服务配置加载超过120秒，未完成的作业不可选择；请检查网络后重新加载"
         errors.append(reason)
         if on_error:
             on_error(reason)
@@ -629,7 +697,9 @@ def common_job_branches(session: requests.Session, jobs: Sequence[JenkinsJob],
 def print_plan(plan: Iterable[Tuple[JenkinsJob, Dict[str, str]]]) -> None:
     for index, (job, params) in enumerate(plan, 1):
         version = params.get("VER", "<作业无VER参数>")
-        print(f"{index:03d}. {job.name}: ENV={params['ENV']} BRANCH={params['BRANCH']} VER={version}")
+        env = params.get("ENV", "<作业无ENV参数>")
+        branch = params.get("BRANCH", "<作业无BRANCH参数>")
+        print(f"{index:03d}. {job.name}: ENV={env} BRANCH={branch} VER={version}")
 
 
 def confirm(environment: str, branch: str, count: int) -> bool:

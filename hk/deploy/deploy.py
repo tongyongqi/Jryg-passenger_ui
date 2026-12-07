@@ -152,14 +152,16 @@ def _hk_run_terminal(args: argparse.Namespace) -> int:
     password = _hk_login_password(base_url, username, args.password)
     print(f"使用Jenkins账号：{username}（更换账号可使用 --username）")
     with build_session(base_url, username, password) as session:
+        # 如果 build_session 通过直连回退地址连接成功，更新 base_url 供后续使用
+        effective_url = getattr(session, "base_url", None) or base_url
         errors: List[str] = []
         include = args.include
 
         # 尝试从缓存加载服务列表
-        cached = None if args.refresh else base.load_cached_jobs(base_url, environment)
+        cached = None if args.refresh else base.load_cached_jobs(effective_url, environment)
         if cached is not None:
             print(f"\n从缓存加载支持 {environment} 的服务（{len(cached)} 个）")
-            cache_path = base._cache_key(base_url, environment)
+            cache_path = base._cache_key(effective_url, environment)
             cache_age = int(time.time() - cache_path.stat().st_mtime)
             print(f"缓存时间：{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(cache_path.stat().st_mtime))}"
                   f"（{cache_age // 3600}小时前）；加 --refresh 可刷新")
@@ -179,11 +181,11 @@ def _hk_run_terminal(args: argparse.Namespace) -> int:
                     if re.match(pattern, name):
                         return environment in allowed
                     return True
-            jobs = discover_jobs(session, base_url, include, args.exclude, args.limit,
+            jobs = discover_jobs(session, effective_url, include, args.exclude, args.limit,
                                  progress=progress, on_error=errors.append,
                                  name_filter=env_name_filter)
             print()
-            base.save_cached_jobs(base_url, environment, jobs)
+            base.save_cached_jobs(effective_url, environment, jobs)
             print(f"已缓存 {len(jobs)} 个服务到本地（下次加载秒开）")
         available: Dict[str, JenkinsJob] = {}
         for job in jobs:
@@ -202,7 +204,7 @@ def _hk_run_terminal(args: argparse.Namespace) -> int:
         while True:
             names = select_services_in_terminal(tuple(available), names, keyword)
             selected_jobs = [available[name] for name in names]
-            add_crumb(session, base_url)
+            add_crumb(session, effective_url)
             try:
                 branches = common_job_branches(session, selected_jobs, print)
             except JenkinsError as exc:
@@ -217,7 +219,7 @@ def _hk_run_terminal(args: argparse.Namespace) -> int:
         if not confirm(environment, branch, len(plan)):
             print("预检结束，未触发任何部署。")
             return 0
-        return execute_plan(session, base_url, plan, args.delay, args.wait)
+        return execute_plan(session, effective_url, plan, args.delay, args.wait)
 
 
 # 替换 run_terminal

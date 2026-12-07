@@ -1,0 +1,23 @@
+[2026-12-03 18:03:30] [INFO] 启动浏览器以获取系统登录鉴权 Token (静默无头模式)...
+[2026-12-03 18:27:13] [INFO] 启动浏览器以获取系统登录鉴权 Token (静默无头模式)...
+[2026-12-03 18:27:18] [INFO] 正在导航至登录页面: https://dcms-test6-tx.jryghq.com/#/admin/v1/coupon_manage
+[2026-12-03 18:27:58] [WARNING] 导航重试 (1/3) 失败: Page.goto: Timeout 40000ms exceeded.
+Call log:
+  - navigating to "https://dcms-test6-tx.jryghq.com/#/admin/v1/coupon_manage", waiting until "domcontentloaded"
+
+[2026-12-03 18:28:33] [WARNING] 导航重试 (2/3) 失败: Page.goto: net::ERR_CONNECTION_TIMED_OUT at https://dcms-test6-tx.jryghq.com/#/admin/v1/coupon_manage
+Call log:
+  - navigating to "https://dcms-test6-tx.jryghq.com/#/admin/v1/coupon_manage", waiting until "domcontentloaded"
+
+[2026-12-03 18:29:15] [WARNING] 导航重试 (3/3) 失败: Page.goto: net::ERR_CONNECTION_TIMED_OUT at https://dcms-test6-tx.jryghq.com/#/admin/v1/coupon_manage
+Call log:
+  - navigating to "https://dcms-test6-tx.jryghq.com/#/admin/v1/coupon_manage", waiting until "domcontentloaded"
+
+[2026-12-03 18:29:15] [ERROR] 无法导航至后台登录页。
+[2026-12-03 18:29:15] [ERROR] 无法进行优惠券发放，因为 Token 截获失败。
+[2026-12-03 18:36:39] [INFO] 启动浏览器以获取系统登录鉴权 Token (静默无头模式)...
+[2026-12-03 18:36:39] [INFO] 正在导航至登录页面: https://pre-dcms.jryghq.com/#/admin/v1/coupon_manage
+[2026-12-03 18:36:55] [INFO] 正在输入自动登录凭证...
+[2026-12-03 18:36:56] [INFO] 正在提交登录...
+[2026-12-03 18:36:56] [INFO] 正在等待后台跳转并截获 API Authorization Token...
+[2026-12-03 18:37:26] [ERROR] 无法进行优惠券发放，因为 Token 截获失败。

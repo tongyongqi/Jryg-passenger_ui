@@ -86,15 +86,16 @@ async def get_auth_token(headless=True):
         url = config_common.BASE_URL
         sys_logger.info(f"正在导航至登录页面: {url}")
 
-        # 页面容错加载
+        # 页面容错加载（根路径 + networkidle 更适合 SPA 单页应用）
+        nav_url = url.split("#")[0].rstrip("/") or url
         nav_success = False
         for retry in range(1, 4):
             try:
-                await page.goto(url, wait_until="domcontentloaded", timeout=40000)
+                await page.goto(nav_url, wait_until="networkidle", timeout=45000)
                 nav_success = True
                 break
             except Exception as e:
-                sys_logger.warn(f"导航重试 ({retry}/3) 失败: {e}")
+                sys_logger.warning(f"导航重试 ({retry}/3) 失败: {e}")
                 if retry < 3:
                     await page.wait_for_timeout(2000)
 
@@ -198,10 +199,10 @@ def send_coupon_via_api(auth_token, mobiles=None, send_num=None, coupon_id=None)
                 sys_logger.info(f"[SUCCESS] 大陆优惠券接口发放指令提交成功！系统提示: {message}")
                 return True
             else:
-                sys_logger.warn(f"接口返回非成功状态码({code}): {message}")
+                sys_logger.warning(f"接口返回非成功状态码({code}): {message}")
                 return False
         except ValueError:
-            sys_logger.warn(f"响应内容 (非JSON文本): {response.text}")
+            sys_logger.warning(f"响应内容 (非JSON文本): {response.text}")
             return False
 
     except requests.exceptions.RequestException as e:
@@ -224,7 +225,7 @@ async def run_flow(headless=True, mobiles=None, send_num=None, coupon_id=None):
 
 if __name__ == "__main__":
     HEADLESS = True
-    MOBILES = "18618251727"
+    MOBILES = "11052885655"
     SEND_NUM = 3
-    COUPON_ID = 34305
+    COUPON_ID = 34316 #34316是智驾的优惠卷。34305其余卷
     asyncio.run(run_flow(headless=HEADLESS, mobiles=MOBILES, send_num=SEND_NUM, coupon_id=COUPON_ID))

@@ -17,6 +17,8 @@ if _root_dir not in sys.path:
 import json
 import os
 import sys
+import subprocess
+import time
 import requests
 import urllib3
 
@@ -33,8 +35,19 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 # ==========================================
 # ⚙️ 香港优惠券系统专属硬性配置区
 # ==========================================
-# 1. 接口网络服务地址 (HTTP 直连协议规避远端繁琐的 SSL/TLS 握手限制)
-API_URL = "http://coupon.test.sunlightmobility.hk/jryg-coupon/coupon/send_coupon"
+# 1. 接口网络服务地址
+#    coupon.test.sunlightmobility.hk 解析到港版K8s内网IP(172.31.112.15)，本机无法直连。
+#    改为通过 kubectl port-forward 建立本地隧道访问 coupon 服务。
+#    若需直连，可改为 "http://coupon.test.sunlightmobility.hk/jryg-coupon/coupon/send_coupon"
+KUBECONFIG = os.path.expanduser("~/.kube/hk")
+COUPON_SVC = "svc/coupon"
+COUPON_NAMESPACE = "test"
+LOCAL_PORT = 18099
+REMOTE_PORT = 80
+API_URL = f"http://localhost:{LOCAL_PORT}/jryg-coupon/coupon/send_coupon"
+
+# 港版coupon Ingress域名（供直连模式备用）
+DIRECT_API_URL = "http://coupon.test.sunlightmobility.hk/jryg-coupon/coupon/send_coupon"
 
 # 2. 远端测试环境专用 Bearer JWT 静态身份认证 Token
 AUTH_TOKEN = "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJleHAiOjE3ODgyNTYzODMsImlzcyI6ImF1dGhfbG9naW4iLCJ1aWQiOjM1ODYsImFkbWluIjpmYWxzZX0.dxQf0YHhIHQQBHmbHXC_9eRZZL0OJ70xDAnvVQnSuIc"
@@ -52,6 +65,35 @@ SEND_LIMIT = 5000   # 最大限制发送手机数 (防暴力请求)
 USERS_FILE = ""     # 可空的用户大盘导入文件
 
 
+def _ensure_port_forward():
+    """通过 kubectl port-forward 建立本地隧道到港版K8s coupon服务，返回是否就绪。"""
+    # 检查是否已有本地端口在监听
+    try:
+        r = requests.get(f"http://localhost:{LOCAL_PORT}/", timeout=2)
+        return True
+    except requests.exceptions.ConnectionError:
+        pass  # 端口未监听，继续建立隧道
+
+    cmd = [
+        "kubectl", f"--kubeconfig={KUBECONFIG}",
+        "port-forward", COUPON_SVC,
+        f"-n", COUPON_NAMESPACE,
+        f"{LOCAL_PORT}:{REMOTE_PORT}"
+    ]
+    sys_logger.info(f"启动 port-forward: {' '.join(cmd)}")
+    pf_proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    # 等待隧道就绪
+    for _ in range(15):
+        time.sleep(1)
+        try:
+            requests.get(f"http://localhost:{LOCAL_PORT}/", timeout=2)
+            return True
+        except requests.exceptions.ConnectionError:
+            continue
+    sys_logger.error("port-forward 隧道建立超时，请检查 kubectl 和 kubeconfig 是否可用")
+    return False
+
+
 def send_hk_coupon(mobiles, send_num=None):
     """
     通过接口直接给香港的目标手机号派发测试优惠券。
@@ -61,6 +103,11 @@ def send_hk_coupon(mobiles, send_num=None):
       send_num (int): 可选，派发张数配置。若未传入则默认使用 COUPON_INFO_LIST 里的全局配置数
     """
     sys_logger.info("正在准备发送香港优惠券...")
+
+    # 建立 kubectl port-forward 隧道（coupon.test.sunlightmobility.hk 是内网域名，本机无法直连）
+    if not _ensure_port_forward():
+        sys_logger.error("无法建立到港版 coupon 服务的隧道，发券中止")
+        return
     
     # 构建契合香港测试环境网关与反爬检测要求的专属请求头
     headers = {
@@ -115,5 +162,5 @@ def send_hk_coupon(mobiles, send_num=None):
 
 
 if __name__ == "__main__":
-    MOBILES = "11018251727"
+    MOBILES = "11000034"
     send_hk_coupon(MOBILES)
