@@ -21,10 +21,11 @@ if [[ ! -x "$PYTHON" || ! -f "$SOURCE" ]]; then
     exit 2
 fi
 /usr/bin/plutil -lint "$SOURCE"
+/bin/bash "$PROJECT/runners/JRYG_install_wake_guard_ios.sh" --check
 "$PYTHON" "$PROJECT/runners/JRYG_run_scheduled_ios.py"
 
 if [[ "$MODE" == "--check" ]]; then
-    echo "每日计划：05:55系统唤醒；06:00执行香港iOS批量场景。"
+    echo "每日计划：05:55系统唤醒并防休眠15分钟；06:00执行香港iOS批量场景。"
     echo "当前只读检查，未安装任务、未设置唤醒、未执行订单。"
     echo "使用--install首次启用，--update备份并更新；专用唤醒程序只需一次授权，不保存管理员密码。"
     exit 0
@@ -85,6 +86,7 @@ else
         exit 2
     fi
 fi
+/bin/bash "$PROJECT/runners/JRYG_install_wake_guard_ios.sh" "$MODE"
 /bin/mkdir -p "$HOME/Library/LaunchAgents" "$PROJECT/logs/scheduled"
 if [[ "$MODE" == "--update" ]]; then
     BACKUP="$DESTINATION.backup.$(/bin/date +%Y%m%d-%H%M%S)"

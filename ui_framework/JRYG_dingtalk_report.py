@@ -81,9 +81,11 @@ def report_payload(summary_file):
         lines.append("- %s：%s" % (label, STATUS_LABELS[row["status"]]))
     if summary.get("startup_failure") is True:
         reasons = {"entry_missing": "项目解释器或测试入口缺失", "session_unavailable": "用户会话或供电不满足启动条件",
-                   "runner_failed": "批次未生成最终通知，可能启动失败或异常退出"}
+                   "runner_failed": "批次未生成最终通知，可能启动失败或异常退出",
+                   "window_missed": "触发或准备完成时已超过启动窗口，未执行订单或付款"}
         reason = reasons.get(summary.get("reason_code"), "定时入口异常，未能生成最终批次结果")
-        lines.extend(["", "定时任务启动失败：" + reason,
+        prefix = "定时任务已跳过：" if summary.get("reason_code") == "window_missed" else "定时任务启动失败："
+        lines.extend(["", prefix + reason,
                       "本次没有可确认的最终批次结果，未自动补跑或重新付款；请查看运行电脑logs/scheduled。"])
     elif exit_code != 0 or counts["failed"] or counts["interrupted"]:
         lines.extend(["", "失败场景记录后继续后续场景；批次中断则停止。支付状态请核对原报告和当前交易，勿直接重付。"])

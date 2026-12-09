@@ -337,8 +337,14 @@ class CompletedOrderGate:
             receipt = getattr(driver, "completion_verification", None)
             api_verified = (isinstance(receipt, dict)
                             and receipt.get("order_no") == order_no == driver.bound_order_no
-                            and receipt.get("order_status") == 8 and receipt.get("pay_status") == 1
+                            and type(receipt.get("order_status")) is int and receipt["order_status"] == 8
+                            and type(receipt.get("pay_status")) is int and receipt["pay_status"] == 1
                             and receipt.get("source") == "/driverApi/order/tripDetail")
+        else:
+            receipt = getattr(driver, "completion_verification", None)
+            api_verified = (isinstance(receipt, dict) and receipt.get("order_no") == order_no
+                            and receipt.get("completed_label") == "已完成" and receipt.get("paid_label") == "已支付"
+                            and receipt.get("source") == "driver_ui")
         if (not order_no or driver is None or driver.last_phase != "complete"
                 or order_no != driver.order_no or driver.awaiting_new_order
                 or order_no in driver.completed_before_run or not api_verified):
@@ -560,6 +566,43 @@ def batch_order(case_files):
     return sorted(case_files, key=lambda path: ranks.get(Path(path).name, len(ranks)))
 
 
+def _collect_failed_cases(report_root, all_cases):
+    """从最近一次批次报告中读取失败的场景，按原始批次顺序返回。"""
+    batches_dir = report_root / "batches"
+    if not batches_dir.is_dir():
+        return []
+    batch_dirs = sorted((d for d in batches_dir.iterdir() if d.is_dir()),
+                        key=lambda d: d.name, reverse=True)
+    case_names = {Path(c).name: c for c in all_cases}
+    for batch_dir in batch_dirs:
+        result_file = batch_dir / "batch_result.json"
+        if not result_file.is_file():
+            continue
+        try:
+            summary = json.loads(result_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        cases = summary.get("cases", [])
+        if not isinstance(cases, list):
+            continue
+        failed = []
+        for row in cases:
+            if not isinstance(row, dict):
+                continue
+            if row.get("status") == "failed":
+                case_name = row.get("case")
+                if case_name in case_names:
+                    failed.append(case_names[case_name])
+        if failed:
+            # 只保留找到的失败场景，按原始批次顺序排列
+            order = {Path(c).name: i for i, c in enumerate(all_cases)}
+            return sorted(failed, key=lambda c: order.get(Path(c).name, len(order)))
+        # 上次批次全部通过，返回空
+        if any(isinstance(row, dict) and row.get("status") == "passed" for row in cases):
+            return []
+    return []
+
+
 def run_tests(argv=None):
     """JRYG 港版 iOS UI 自动化测试执行引擎入口。
 
@@ -588,6 +631,8 @@ def run_tests(argv=None):
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     parser.add_argument("--case")
     parser.add_argument("--batch", action="store_true")
+    parser.add_argument("--retry-failed", action="store_true",
+                        help="只跑上一次批次中失败的场景（passed跳过）")
     parser.add_argument("--report-file")
     parser.add_argument("--batch-result", help=argparse.SUPPRESS)
     parser.add_argument("--retry-reopen-app", action="store_true", help=argparse.SUPPRESS)
@@ -597,6 +642,9 @@ def run_tests(argv=None):
     options, extra_args = parser.parse_known_args(list(argv or []))
     if options.batch and options.case:
         print("[错误] --batch与--case不能同时使用。")
+        return 2
+    if options.batch and options.retry_failed:
+        print("[错误] --batch与--retry-failed不能同时使用；--retry-failed自动按批次模式运行。")
         return 2
     if options.batch_result and not options.case:
         print("[错误] 批量完成凭据只能由独立场景输出。")
@@ -627,7 +675,18 @@ def run_tests(argv=None):
 
     # 共享基线不变；iOS批量按包车两例→打表三例顺序运行。
     batch_files = batch_order(ios_test_files)
-    selected_files = [str(case_path)] if options.case else batch_files if options.batch else ios_test_files
+    if options.retry_failed:
+        retry_files = _collect_failed_cases(report_root=Path(REPORT_DIR), all_cases=batch_files)
+        if not retry_files:
+            print("[retry-failed] 未找到失败的用例，或上次批次全部通过；无需重跑。")
+            return 0
+        print(f"[retry-failed] 只跑上次失败的 {len(retry_files)} 个场景："
+              + " → ".join(Path(f).stem.replace("JRYG_test_ios_", "") for f in retry_files), flush=True)
+        selected_files = retry_files
+    elif options.case:
+        selected_files = [str(case_path)] if options.case else batch_files if options.batch else ios_test_files
+    else:
+        selected_files = batch_files if options.batch else ios_test_files
     missing = [path for path in selected_files if not Path(path).is_file()]
     if missing:
         print(f"[错误 -ios] 用例文件缺失，不能缩减批次冒充全部执行：{missing}")
@@ -643,8 +702,9 @@ def run_tests(argv=None):
                 api_config = load_config(options.api_namespace)
             except Exception as exc:
                 print(f"[接口采集] 配置加载失败（{type(exc).__name__}），本轮禁用采集，不影响 UI 测试。", flush=True)
-    if options.batch:
-        print("[顺序] 包车Alipay HK → 包车银行卡 → 打表电子支付Alipay HK → 打表电子支付银行卡 → 打表现金", flush=True)
+    if options.batch or options.retry_failed:
+        if options.batch:
+            print("[顺序] 包车Alipay HK → 包车银行卡 → 打表电子支付Alipay HK → 打表电子支付银行卡 → 打表现金", flush=True)
         if not read_only:
             return run_batch(existing_files, extra_args, report_dir=options.api_output, api_config=api_config)
 

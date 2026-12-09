@@ -742,7 +742,9 @@ def test_meter_prefers_independent_alipay_when_group_also_exists(meter_payment):
 def test_grouped_meter_postpayment_still_refuses_non_alipay_channel(meter_payment):
     # 分组打表后付仍拒绝非Alipay渠道
     flow = meter_payment
-    flow.monitor.inspect.return_value = payment_page("行程結束", "電子支付", "信用卡或扣帳卡", "確認支付")
+    current = postpaid_page("信用卡或扣帳卡")
+    configure_postpaid_evidence(flow, current)
+    flow.monitor.inspect.return_value = current
     with pytest.raises(RuntimeError, match="未找到Alipay HK支付选项"):
         iOSBase._ios_pay(flow, "meter", payment=flow.final_payment)
     flow.client.assert_not_called()
@@ -772,15 +774,32 @@ def test_current_payment_failure_keeps_exact_snapshot_and_never_pays(meter_payme
     assert flow.final_payment == "alipay"
 
 
-@pytest.mark.parametrize("amount", ["0.10HKD", "5HKD", "999HKD"])
-def test_current_payment_waits_real_page_without_amount_comparison(meter_payment, amount):
-    # 当前支付等待真实页面不比较金额
+@pytest.mark.parametrize("amount,accepted", [("0.10", False), ("5", True), ("999", False)])
+def test_current_payment_requires_same_order_bill_amount(meter_payment, amount, accepted):
     flow = meter_payment
-    flow.monitor.inspect.side_effect = [payment_page("行程結束"), payment_page(amount, "確認支付", hidden=("訂單已取消",))]
-    flow._ios_wait_current_payment("meter")
-    assert flow.monitor.inspect.call_count == 2
-    flow._ios_screenshot.assert_called_once_with("epayment_current_before_payment.png")
-    flow.monitor.capture.assert_not_called()
+    current = postpaid_page()
+    for node in current.root.iter():
+        if node.get("label", "").startswith("應付金額"):
+            node.set("label", f"應付金額 {amount} HKD")
+        elif node.get("label", "").startswith("確認支付"):
+            node.set("label", f"確認支付{amount}HKD")
+    current = IOSPage(ET.tostring(current.root, encoding="unicode"))
+    configure_postpaid_evidence(flow, current)
+    reads = 0
+
+    def inspect(**kwargs):
+        nonlocal reads
+        reads += 1
+        return payment_page("行程結束") if reads == 1 else current
+
+    flow.monitor.inspect.side_effect = inspect
+    if accepted:
+        flow._ios_wait_current_payment("meter")
+        flow._ios_screenshot.assert_called_once_with("epayment_current_before_payment.png")
+    else:
+        with pytest.raises(RuntimeError, match="账单金额不一致"):
+            flow._ios_wait_current_payment("meter")
+        flow._ios_screenshot.assert_not_called()
     flow._ios_pay.assert_not_called()
     flow.client.assert_not_called()
 
@@ -852,13 +871,15 @@ def test_batch_new_order_guard_does_not_resume_previous_failed_trip(driver, batc
     driver.snapshot = Mock()
     monkeypatch.setattr("ui_framework.JRYG_driver_ui.read_order_no", Mock(return_value="26B4K7OLD100"))
     if batch:
-        # 批量模式下残留行程会先流转完成再返回听单，不再直接报错
-        driver._drain_stale_order = Mock(return_value=(ET.Element("paid"), "complete"))
-        driver._back_from_unpaid_to_online = Mock(return_value=(ET.Element("home"), "online"))
-        flow._driver_ui_go_online("next-case")
+        driver._drain_stale_order = Mock()
+        driver._back_from_unpaid_to_online = Mock()
+        with pytest.raises(RuntimeError, match="旧单"):
+            flow._driver_ui_go_online("next-case")
         assert driver.resume_phase is None
-        assert driver.awaiting_new_order
-        driver._drain_stale_order.assert_called_once()
+        assert not driver.awaiting_new_order
+        driver._drain_stale_order.assert_not_called()
+        driver._back_from_unpaid_to_online.assert_not_called()
+        driver.act.assert_not_called()
     else:
         flow._driver_ui_go_online("standalone")
         assert flow.resuming_order
@@ -866,9 +887,9 @@ def test_batch_new_order_guard_does_not_resume_previous_failed_trip(driver, batc
     flow._ios_pay.assert_not_called()
 
 
-@pytest.mark.parametrize("stale_phase", ["departure", "pickup", "onboard", "destination"])
-def test_batch_drains_stale_order_before_new_order(driver, stale_phase, monkeypatch):
-    """批量模式下检测到残留行程先流转到 complete/unpaid 再返回听单。"""
+@pytest.mark.parametrize("stale_phase", ["departure", "pickup", "onboard", "tail", "destination", "bill", "unpaid"])
+def test_batch_blocks_stale_order_before_new_order(driver, stale_phase, monkeypatch):
+    """活动或未付旧单保留现场，不流转、不提交旧账单、不新下单。"""
     flow = TestOrderBase()
     flow.batch_new_order_only = True
     flow._resolve_driver_runtime = Mock(return_value=SimpleNamespace(wda_url="http://example.invalid"))
@@ -877,25 +898,44 @@ def test_batch_drains_stale_order_before_new_order(driver, stale_phase, monkeypa
     driver._drain_stale_order = Mock(return_value=(ET.Element("paid"), "complete"))
     driver._back_from_unpaid_to_online = Mock(return_value=(ET.Element("home"), "online"))
     monkeypatch.setattr("ui_framework.JRYG_driver_ui.read_order_no", Mock(return_value="26B4K7OLD100"))
-    flow._driver_ui_go_online("next-case")
-    driver._drain_stale_order.assert_called_once()
-    driver._back_from_unpaid_to_online.assert_called_once()
-    assert not flow.resuming_order
-    assert driver.awaiting_new_order
-
-
-def test_batch_drain_failure_stops_without_new_order(driver):
-    """残留行程流转失败时停止，不继续下单。"""
-    flow = TestOrderBase()
-    flow.batch_new_order_only = True
-    flow._resolve_driver_runtime = Mock(return_value=SimpleNamespace(wda_url="http://example.invalid"))
-    flow._create_driver_flow = Mock(return_value=driver)
-    driver.wait_for_entry_page = Mock(return_value=(ET.Element("trip"), "pickup"))
-    driver._drain_stale_order = Mock(side_effect=RuntimeError("残留行程流转失败"))
-    driver._back_from_unpaid_to_online = Mock()
-    with pytest.raises(RuntimeError, match="残留行程流转失败"):
+    with pytest.raises(RuntimeError, match="旧单"):
         flow._driver_ui_go_online("next-case")
+    driver._drain_stale_order.assert_not_called()
+    driver._back_from_unpaid_to_online.assert_not_called()
+    driver.act.assert_not_called()
+    assert driver.resume_phase is None
     assert not driver.awaiting_new_order
+    assert driver.completion_verification is None
+
+
+def test_direct_stale_order_drain_is_disabled(driver):
+    with pytest.raises(RuntimeError, match="自动流转已禁用"):
+        driver._drain_stale_order(ET.Element("trip"), "bill")
+    assert not driver.awaiting_new_order
+    driver.act.assert_not_called()
+
+
+@pytest.mark.parametrize("phase", ["unpaid", "bill", "unknown"])
+def test_unpaid_order_cannot_return_to_online_and_allow_new_order(driver, phase):
+    driver.detect_phase = Mock(return_value=phase)
+    driver.wait_for_entry_page = Mock()
+    with pytest.raises(RuntimeError, match="未完成且已付"):
+        driver._back_from_unpaid_to_online(ET.Element("trip"))
+    driver.act.assert_not_called()
+    driver.wait_for_entry_page.assert_not_called()
+
+
+def test_paid_old_order_only_returns_to_online_and_never_counts_as_new(driver, monkeypatch):
+    driver.snapshot = Mock()
+    driver.wait_for_entry_page = Mock(side_effect=[(ET.Element("paid"), "complete"), (ET.Element("home"), "online")])
+    driver.detect_phase = Mock(return_value="complete")
+    driver.back_from_paid_detail = Mock()
+    monkeypatch.setattr("ui_framework.JRYG_driver_ui.read_order_no", Mock(return_value="26B4K7OLD100"))
+    assert driver.ensure_online() is False
+    assert driver.completed_before_run == {"26B4K7OLD100"}
+    assert driver.order_no is None and driver.completion_verification is None
+    assert driver.awaiting_new_order is True
+    driver.back_from_paid_detail.assert_called_once()
 
 
 def test_retry_reopens_passenger_app_once_before_login_and_order(charter_flow):
@@ -982,8 +1022,10 @@ def postpaid_page(channel="Alipay HK", *, hidden=False, disabled=False, duplicat
                   bundle=PASSENGER_BUNDLE_ID, failure=None):
     root = ET.Element("XCUIElementTypeApplication", bundleId=bundle)
     ET.SubElement(root, "XCUIElementTypeStaticText", label="行程結束", visible="true", enabled="true")
+    ET.SubElement(root, "XCUIElementTypeStaticText", label="訂單編號 TEST-BOUND-ORDER", visible="true", enabled="true")
+    ET.SubElement(root, "XCUIElementTypeStaticText", label="應付金額 5 HKD", visible="true", enabled="true")
     for _ in range(2 if duplicate else 1):
-        ET.SubElement(root, "XCUIElementTypeStaticText", label=channel, name=channel,
+        ET.SubElement(root, "XCUIElementTypeStaticText", label=channel, name=channel, selected="true",
                       visible="false" if hidden else "true", enabled="false" if disabled else "true")
     button = ET.SubElement(root, "XCUIElementTypeButton", label="確認支付5HKD", visible="true", enabled="true")
     ET.SubElement(button, "XCUIElementTypeStaticText", label="確認支付5HKD", visible="true", enabled="true")
@@ -992,20 +1034,38 @@ def postpaid_page(channel="Alipay HK", *, hidden=False, disabled=False, duplicat
     return IOSPage(ET.tostring(root, encoding="unicode"))
 
 
+def configure_postpaid_evidence(flow, current):
+    flow._ios_get_source_xml = Mock(return_value=current.source)
+    flow.driver_ui = SimpleNamespace(backend="api", bound_order_no="TEST-BOUND-ORDER", order_no="TEST-BOUND-ORDER",
+                                     awaiting_new_order=False, submitted_bill={"order_no": "TEST-BOUND-ORDER", "amount": "5"},
+                                     query_bound_order_status=Mock(return_value={"order_no": "TEST-BOUND-ORDER",
+                                     "source": "/driverApi/order/tripDetail", "order_status": 8,
+                                     "pay_status": 0, "resolution": "unresolved"}))
+    element = Mock(displayed=True, enabled=True, id="offline-button")
+    flow.client.return_value.find_elements.return_value = [element]
+    return element
+
+
 @pytest.mark.parametrize("payment,label", [("alipay", "Alipay HK"), ("bankcard", "信用卡或扣帳卡")])
 def test_postpaid_waits_channel_then_clicks_single_confirm_button(meter_payment, payment, label):
-    # 后付等待渠道后点击唯一确认按钮
     flow = meter_payment
-    flow.monitor.inspect.side_effect = [payment_page("行程結束"), postpaid_page(label), postpaid_page(label)]
+    current = postpaid_page(label)
+    element = configure_postpaid_evidence(flow, current)
+    reads = 0
+
+    def inspect(**kwargs):
+        nonlocal reads
+        reads += 1
+        return payment_page("行程結束") if reads == 1 else current
+
+    flow.monitor.inspect.side_effect = inspect
     flow._ios_select_postpaid_channel("postpaid", payment)
-    assert flow.monitor.inspect.call_count == 3
-    assert flow.client.return_value.click.call_count == 2
-    paths = [call.kwargs["xpath"] for call in flow.client.call_args_list]
-    assert f'@label="{label}"' in paths[0]
-    assert paths[1].startswith("//XCUIElementTypeButton[")
-    assert "確認支付5HKD" in paths[1]
+    assert flow.monitor.inspect.call_count == 4
+    element.tap.assert_called_once()
+    flow.client.return_value.click.assert_not_called()
     flow.client.click.assert_not_called()
     flow.poco.assert_not_called()
+    assert flow._postpaid_confirm_attempted is True
 
 
 @pytest.mark.parametrize("invalid", ["hidden", "disabled", "duplicate", "description"])
@@ -1013,8 +1073,10 @@ def test_postpaid_unavailable_channel_never_uses_fallback_or_pays(meter_payment,
     # 后付渠道不可用不用备选不支付
     flow = meter_payment
     kwargs = {invalid: True} if invalid != "description" else {"channel": "支持Alipay HK"}
-    flow.monitor.inspect.return_value = postpaid_page(**kwargs)
-    with pytest.raises(RuntimeError, match="未找到Alipay HK"):
+    current = postpaid_page(**kwargs)
+    configure_postpaid_evidence(flow, current)
+    flow.monitor.inspect.return_value = current
+    with pytest.raises(RuntimeError, match="未找到Alipay HK|Alipay HK支付控件不唯一"):
         flow._ios_select_postpaid_channel("postpaid", "alipay")
     flow.client.assert_not_called()
     flow.client.click.assert_not_called()
@@ -1037,10 +1099,14 @@ def test_postpaid_foreground_and_failure_protection_precedes_click(meter_payment
 def test_postpaid_confirm_response_error_does_not_click_again(meter_payment):
     # 后付确认响应错误不重复点击
     flow = meter_payment
-    flow.monitor.inspect.return_value = postpaid_page()
-    flow.client.return_value.click.side_effect = [None, OSError("response lost")]
-    with pytest.raises(OSError):
+    current = postpaid_page()
+    element = configure_postpaid_evidence(flow, current)
+    flow.monitor.inspect.return_value = current
+    element.tap.side_effect = OSError("response lost")
+    with pytest.raises(RuntimeError, match="点击响应未知"):
         flow._ios_select_postpaid_channel("postpaid", "alipay")
-    assert flow.client.return_value.click.call_count == 2
-    assert flow.monitor.inspect.call_count == 2
+    with pytest.raises(RuntimeError, match="只允许查询"):
+        flow._ios_select_postpaid_channel("postpaid", "alipay")
+    element.tap.assert_called_once()
+    assert flow._postpaid_confirm_attempted is True
     flow.client.click.assert_not_called()

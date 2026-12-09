@@ -193,3 +193,102 @@ def test_schedule_child_always_receives_notification_marker(tmp_path, monkeypatc
     assert environment["HK_IOS_DINGTALK_ENABLED"] == "1"
     report.send_report.assert_not_called()
     report.robot_credentials.assert_not_called()
+
+
+@pytest.mark.parametrize("exit_code", [0, 1, 2])
+def test_explicit_once_runs_after_daily_record_without_overwriting_it(sandbox, monkeypatch, exit_code):
+    at = datetime(2026, 12, 4, 16, 44)
+    monkeypatch.setattr(scheduled, "datetime", SimpleNamespace(now=lambda: at))
+    old_state = sandbox / "ios_schedule_result.json"
+    old_state.write_text(json.dumps({"date": "2026-12-04", "status": "failed", "started_at": "10:30"}))
+    old_marker = scheduled.notification_marker()
+    old_marker.parent.mkdir(parents=True)
+    old_marker.write_text('{"status":"sent"}')
+    before = (old_state.read_bytes(), old_marker.read_bytes())
+    scheduled.execute_batch.return_value = exit_code
+    assert scheduled.run_scheduled(at) == exit_code
+    assert scheduled.run_scheduled(at) == 0
+    marker = scheduled.notification_marker(at)
+    scheduled.execute_batch.assert_called_once_with(notification_marker=marker)
+    assert marker == sandbox / "scheduled" / "20261204" / "once-1644" / "notification.json"
+    record = json.loads(marker.with_name("schedule_result.json").read_text())
+    assert record["scheduled_at"] == "2026-12-04T16:44" and record["exit_code"] == exit_code
+    assert (old_state.read_bytes(), old_marker.read_bytes()) == before
+    report.send_report.assert_called_once()
+
+
+@pytest.mark.parametrize("minute", [43, 54])
+def test_explicit_once_never_runs_before_or_after_window(sandbox, monkeypatch, minute):
+    at = datetime(2026, 12, 4, 16, 44)
+    monkeypatch.setattr(scheduled, "datetime", SimpleNamespace(now=lambda: at.replace(minute=minute)))
+    assert scheduled.run_scheduled(at) == (0 if minute == 43 else 2)
+    scheduled.execute_batch.assert_not_called()
+    if minute == 43:
+        report.send_report.assert_not_called()
+    else:
+        report.send_report.assert_called_once()
+        saved = json.loads(scheduled.notification_marker(at).with_name("schedule_result.json").read_text())
+        assert saved["status"] == "skipped"
+
+
+def test_once_failure_notification_does_not_block_daily_or_other_slot(sandbox, monkeypatch):
+    at = datetime(2026, 12, 4, 16, 44)
+    monkeypatch.setattr(scheduled, "datetime", SimpleNamespace(now=lambda: at))
+    scheduled.mac_state.return_value["ac_power"] = False
+    assert scheduled.run_scheduled(at) == 2
+    assert scheduled.run_scheduled(at) == 0
+    assert scheduled.notification_marker(at).exists()
+    assert not scheduled.notification_marker().exists()
+    assert not scheduled.notification_marker(at.replace(minute=45)).exists()
+    scheduled.execute_batch.assert_not_called()
+    report.send_report.assert_called_once()
+
+
+def test_once_child_notification_prevents_parent_duplicate(sandbox, monkeypatch):
+    at = datetime(2026, 12, 4, 16, 44)
+    monkeypatch.setattr(scheduled, "datetime", SimpleNamespace(now=lambda: at))
+
+    def child(notification_marker):
+        monkeypatch.setenv("HK_IOS_SCHEDULE_NOTIFICATION_MARKER", str(notification_marker))
+        report.notify_batch(final_summary(sandbox / "child_result.json", "passed", 0))
+        return 0
+
+    scheduled.execute_batch.side_effect = child
+    assert scheduled.run_scheduled(at) == 0
+    assert scheduled.run_scheduled(at) == 0
+    report.send_report.assert_called_once_with(sandbox / "child_result.json")
+    assert not scheduled.notification_marker(at).with_name("batch_result.json").exists()
+
+
+@pytest.mark.parametrize("send_result", [{"status": "sent", "errcode": 0}, {"status": "unconfirmed"}])
+def test_late_daily_trigger_notifies_once_and_persists_skip(sandbox, monkeypatch, send_result):
+    at = datetime(2026, 12, 5, 6, 26, 36)
+    monkeypatch.setattr(scheduled, "datetime", SimpleNamespace(now=lambda: at))
+    report.send_report.return_value = send_result
+    assert scheduled.run_scheduled() == 2
+    assert scheduled.run_scheduled() == 0
+    scheduled.execute_batch.assert_not_called()
+    scheduled.mac_state.assert_not_called()
+    report.send_report.assert_called_once()
+    record = json.loads((sandbox / "ios_schedule_result.json").read_text())
+    assert record["status"] == "skipped" and record["reason_code"] == "window_missed"
+    path = scheduled.notification_marker().with_name("batch_result.json")
+    payload = report.report_payload(path)
+    text = payload["markdown"]["text"]
+    assert "定时任务已跳过" in text
+    assert "超过启动窗口，未执行订单或付款" in text
+    assert all(row["status"] == "not_run" for row in json.loads(path.read_text())["cases"])
+    report.robot_credentials.assert_not_called()
+    report.requests.Session.assert_not_called()
+
+
+def test_disabled_late_notification_still_records_skip(sandbox, monkeypatch):
+    at = datetime(2026, 12, 5, 6, 26)
+    monkeypatch.setattr(scheduled, "datetime", SimpleNamespace(now=lambda: at))
+    monkeypatch.setattr(scheduled, "_dingtalk_enabled", lambda: False)
+    assert scheduled.run_scheduled() == 2
+    assert scheduled.run_scheduled() == 0
+    report.send_report.assert_not_called()
+    scheduled.execute_batch.assert_not_called()
+    assert json.loads(scheduled.notification_marker().read_text())["status"] == "disabled"
+    assert json.loads((sandbox / "ios_schedule_result.json").read_text())["status"] == "skipped"

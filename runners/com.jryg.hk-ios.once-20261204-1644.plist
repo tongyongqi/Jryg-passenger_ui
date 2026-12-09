@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.jryg.hk-ios.once-20261204-1644</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/tongyongqi/Desktop/codebuddy-daima/JRYG_Passenger_UI_HK-ios/.venv/bin/python</string>
+        <string>/Users/tongyongqi/Desktop/codebuddy-daima/JRYG_Passenger_UI_HK-ios/runners/JRYG_run_scheduled_ios.py</string>
+        <string>--run</string>
+        <string>--scheduled-at</string>
+        <string>2026-12-04T16:44</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>/Users/tongyongqi/Desktop/codebuddy-daima/JRYG_Passenger_UI_HK-ios</string>
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Month</key>
+        <integer>12</integer>
+        <key>Day</key>
+        <integer>4</integer>
+        <key>Hour</key>
+        <integer>16</integer>
+        <key>Minute</key>
+        <integer>44</integer>
+    </dict>
+    <key>LaunchOnlyOnce</key>
+    <true/>
+    <key>RunAtLoad</key>
+    <false/>
+    <key>KeepAlive</key>
+    <false/>
+    <key>LimitLoadToSessionType</key>
+    <string>Aqua</string>
+    <key>ProcessType</key>
+    <string>Background</string>
+    <key>ExitTimeOut</key>
+    <integer>60</integer>
+    <key>StandardOutPath</key>
+    <string>/Users/tongyongqi/Desktop/codebuddy-daima/JRYG_Passenger_UI_HK-ios/logs/scheduled/once-20261204-1644.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/tongyongqi/Desktop/codebuddy-daima/JRYG_Passenger_UI_HK-ios/logs/scheduled/once-20261204-1644-error.log</string>
+</dict>
+</plist>

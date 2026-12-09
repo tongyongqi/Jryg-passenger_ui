@@ -288,11 +288,7 @@ class TestOrderBase(iOSBase):
     # ==================== UI 下单辅助方法 ====================
 
     def _ios_wait_current_payment(self, tag):
-        """等待真实乘客费用页，不判断金额是多少。
-
-        打表后付（线上支付：alipay hk 和银行卡）不需判断金额是多少，
-        只需等待带"確認支付"的页面出现后继续，不校验金额与司机账单是否一致。
-        """
+        """等待真实后付页面；就绪后校验API待付、绑定订单及原生费用，超时不跳过付款。"""
         timeout = (self.order_settings.get("order_validation") or {}).get("completion_timeout", 90)
         deadline = time.monotonic() + timeout
         monitor = self._ios_ensure_monitor()
@@ -318,8 +314,10 @@ class TestOrderBase(iOSBase):
                     "停止操作，未发起渠道付款，请核对现场及两端订单")
             for text in texts:
                 if re.search(r"(?:確認支付|确认支付)", text):
+                    self._ios_wait_postpaid_control(tag, "確認支付", confirm=True)
+                    self._ios_postpaid_guard(tag)
                     self._ios_screenshot("epayment_current_before_payment.png")
-                    logger.info("【%s】已检测到确认支付页，不判断金额，继续支付", tag)
+                    logger.info("【%s】API本单待付、原生订单及费用核验通过，允许继续选择渠道", tag)
                     return
             time.sleep(min(1, max(0, deadline - time.monotonic())))
         monitor.capture("current_payment_page_timeout")
@@ -657,12 +655,16 @@ class TestOrderBase(iOSBase):
         self._ios_select_payment(tag, payment=self.PAYMENT)
 
     def _guard_existing_order_retry(self):
-        """批次和重试轮发现遗留订单时保留现场，不自动取消或支付。"""
+        """未明确绑定旧单及付款状态时一律保留现场，不盲选、取消或接续付款。"""
         self.retry_safe = False
+        driver = getattr(self, "driver_ui", None)
+        if getattr(self, "new_order_attempted", False) is True or isinstance(getattr(driver, "order_no", None), str):
+            raise PassengerExistingOrderError("当前已尝试或绑定本次新订单，不作为旧单清理，不重复付款或呼叫")
         if getattr(self, "batch_retry", False):
             raise PassengerExistingOrderError("重试检测到遗留订单，停止当前用例，不自动取消、接续或重复付款")
         if getattr(self, "batch_new_order_only", False):
             raise PassengerExistingOrderError("批次检测到乘客已有订单，停止当前用例，不自动取消、接续、重新下单或付款")
+        raise PassengerExistingOrderError("旧单唯一绑定、付款尝试及到账证据未确认，停止，不盲选首单或自动取消付款")
 
     def _ui_cleanup_ongoing_order(self, tag):
         """UI 方式取消遗留的进行中订单，并在需要时执行 UI 登录。

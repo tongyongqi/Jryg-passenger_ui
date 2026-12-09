@@ -87,12 +87,14 @@ def test_not_logged_in_or_battery_blocks_business(sandbox, field):
 
 
 def test_afternoon_wake_does_not_make_up_orders(sandbox):
-    # 下午唤醒不补单
+    # 下午唤醒只记录跳过，不补单。
     sandbox.now = datetime(2026, 11, 5, 15, 0)
-    assert scheduled.run_scheduled() == 0
+    assert scheduled.run_scheduled() == 2
     scheduled.mac_state.assert_not_called()
     scheduled.execute_batch.assert_not_called()
-    assert not scheduled.REPORT_DIR.exists()
+    saved = json.loads((scheduled.REPORT_DIR / "ios_schedule_result.json").read_text())
+    assert saved["status"] == "skipped" and saved["reason_code"] == "window_missed"
+    scheduled.notify_schedule_failure.assert_called_once_with("window_missed", None)
 
 
 def test_prepare_past_window_does_not_start(sandbox):
@@ -102,9 +104,11 @@ def test_prepare_past_window_does_not_start(sandbox):
         return nullcontext()
 
     scheduled.awake_for_run.side_effect = prepare
-    assert scheduled.run_scheduled() == 0
+    assert scheduled.run_scheduled() == 2
     scheduled.execute_batch.assert_not_called()
-    assert not (scheduled.REPORT_DIR / "ios_schedule_result.json").exists()
+    saved = json.loads((scheduled.REPORT_DIR / "ios_schedule_result.json").read_text())
+    assert saved["status"] == "skipped"
+    scheduled.notify_schedule_failure.assert_called_once_with("window_missed", None)
 
 
 @pytest.mark.parametrize("field", ["logged_in", "ac_power"])
@@ -240,9 +244,13 @@ def test_once_preparation_past_window_does_not_start(sandbox):
         return nullcontext()
 
     scheduled.awake_for_run.side_effect = prepare
-    assert scheduled.run_scheduled(datetime(2026, 12, 4, 10, 30)) == 0
+    at = datetime(2026, 12, 4, 10, 30)
+    assert scheduled.run_scheduled(at) == 2
     scheduled.execute_batch.assert_not_called()
     assert not (scheduled.REPORT_DIR / "ios_schedule_result.json").exists()
+    saved = json.loads(scheduled.notification_marker(at).with_name("schedule_result.json").read_text())
+    assert saved["status"] == "skipped"
+    scheduled.notify_schedule_failure.assert_called_once_with("window_missed", at)
 
 
 def test_once_cli_without_run_only_inspects(sandbox, monkeypatch):
@@ -426,3 +434,76 @@ def test_persistent_wake_authorization_is_single_command_and_root_owned():
     assert '/usr/bin/pmset repeat wake MTWRFSU "$1:00"' in helper
     assert '不覆盖休眠、关机或其他唤醒设置' in helper
     assert 'eval ' not in helper
+
+
+def test_wake_guard_manifest_covers_prelaunch_gap_without_business():
+    path = Path(scheduled.__file__).with_name("com.jryg.hk-ios.wake-guard.plist")
+    job = plistlib.loads(path.read_bytes())
+    assert job["Label"] == "com.jryg.hk-ios.wake-guard"
+    assert job["StartCalendarInterval"] == {"Hour": 5, "Minute": 55}
+    assert job["ProgramArguments"] == ["/usr/bin/caffeinate", "-i", "-s", "-u", "-t", "900"]
+    assert job["RunAtLoad"] is False and job["KeepAlive"] is False
+    assert job["LimitLoadToSessionType"] == "Aqua"
+    assert job["StandardOutPath"] == str(scheduled.LOG_DIR / "wake-guard.log")
+    assert job["StandardErrorPath"] == str(scheduled.LOG_DIR / "wake-guard-error.log")
+    assert "--run" not in job["ProgramArguments"]
+    daily = plistlib.loads(path.with_name("com.jryg.hk-ios.daily.plist").read_bytes())
+    assert daily["StartCalendarInterval"] == {"Hour": 6, "Minute": 0}
+
+
+def test_wake_guard_installer_is_integrated_and_never_starts_business():
+    path = Path(scheduled.__file__).with_name("JRYG_install_daily_ios.sh")
+    source = path.read_text()
+    assert '/bin/bash "$PROJECT/runners/JRYG_install_wake_guard_ios.sh" --check' in source
+    assert '/bin/bash "$PROJECT/runners/JRYG_install_wake_guard_ios.sh" "$MODE"' in source
+    guard = path.with_name("JRYG_install_wake_guard_ios.sh").read_text()
+    assert 'CURRENT >= 355 && CURRENT < 370' in guard
+    assert 'outside_guard_window || exit 2' in guard
+    assert '-L "$DESTINATION"' in guard
+    assert '/bin/cp -p "$DESTINATION" "$BACKUP"' in guard
+    assert 'pid =|state = running' in guard
+    assert '/bin/launchctl bootstrap "$DOMAIN" "$DESTINATION"' in guard
+    assert "kickstart" not in guard and "--run" not in guard
+    assert "sudo" not in guard.split('exit 2\nfi\n', 2)[-1]
+
+
+@pytest.mark.parametrize("hour,minute,second", [(6, 10, 0), (6, 26, 36), (23, 59, 59)])
+def test_late_daily_trigger_records_once_without_wake_or_orders(sandbox, hour, minute, second):
+    sandbox.now = datetime(2026, 12, 5, hour, minute, second)
+    assert scheduled.run_scheduled() == 2
+    assert scheduled.run_scheduled() == 0
+    scheduled.execute_batch.assert_not_called()
+    scheduled.awake_for_run.assert_not_called()
+    scheduled.mac_state.assert_not_called()
+    scheduled.notify_schedule_failure.assert_called_once_with("window_missed", None)
+    record = json.loads((scheduled.REPORT_DIR / "ios_schedule_result.json").read_text())
+    history = json.loads(scheduled.notification_marker().with_name("schedule_result.json").read_text())
+    assert record == history
+    assert record["status"] == "skipped" and record["exit_code"] == 2
+    assert record["detected_at"] == sandbox.now.isoformat(timespec="seconds")
+    sandbox.now = datetime(2026, 12, 6, 6, 0)
+    assert scheduled.run_scheduled() == 0
+    scheduled.execute_batch.assert_called_once()
+
+
+@pytest.mark.parametrize("status", ["started", "completed", "failed"])
+def test_late_trigger_preserves_existing_attempt_and_never_notifies_again(sandbox, status):
+    scheduled.REPORT_DIR.mkdir()
+    state_file = scheduled.REPORT_DIR / "ios_schedule_result.json"
+    state_file.write_text(json.dumps({"date": "2026-11-05", "status": status}))
+    before = state_file.read_bytes()
+    sandbox.now = datetime(2026, 11, 5, 6, 26)
+    assert scheduled.run_scheduled() == 0
+    assert state_file.read_bytes() == before
+    scheduled.execute_batch.assert_not_called()
+    scheduled.notify_schedule_failure.assert_not_called()
+
+
+def test_late_trigger_does_not_overwrite_live_batch(sandbox):
+    scheduled.REPORT_DIR.mkdir()
+    sandbox.now = datetime(2026, 11, 5, 6, 26)
+    with (scheduled.REPORT_DIR / ".ios-scheduled.lock").open("a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert scheduled.run_scheduled() == 0
+    assert not (scheduled.REPORT_DIR / "ios_schedule_result.json").exists()
+    scheduled.notify_schedule_failure.assert_not_called()

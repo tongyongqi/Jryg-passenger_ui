@@ -98,13 +98,17 @@ def _dingtalk_enabled():
     return bool(data.get("dingtalk", {}).get("enabled", True))
 
 
-def notification_marker():
-    return REPORT_DIR / "scheduled" / datetime.now().strftime("%Y%m%d") / "notification.json"
+def notification_marker(scheduled_at=None):
+    day = scheduled_at if scheduled_at is not None else datetime.now()
+    directory = REPORT_DIR / "scheduled" / day.strftime("%Y%m%d")
+    if scheduled_at is not None:
+        directory /= "once-" + scheduled_at.strftime("%H%M")
+    return directory / "notification.json"
 
 
-def notify_schedule_failure(reason_code):
+def notify_schedule_failure(reason_code, scheduled_at=None):
     """缺少本次批次通知时发送启动失败摘要，不重发已有通知。"""
-    marker = notification_marker()
+    marker = notification_marker(scheduled_at)
     if marker.exists():
         return
     previous = {key: os.environ.get(key) for key in
@@ -162,17 +166,33 @@ def execute_batch(notification_marker=None):
             signal.signal(sig, handler)
 
 
+def record_missed_schedule(now, scheduled_at, state_file):
+    """仅在持有调度锁、确认未执行后记录超时；不启动订单或自动重试。"""
+    record = {"date": now.date().isoformat(), "status": "skipped", "exit_code": 2,
+              "reason_code": "window_missed", "detected_at": now.isoformat(timespec="seconds")}
+    if scheduled_at is not None:
+        record["scheduled_at"] = scheduled_at.isoformat(timespec="minutes")
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    state_file.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+    # 每日明细按日期保留，不因次日更新总状态而丢失跳过原因。
+    history = notification_marker(scheduled_at).with_name("schedule_result.json")
+    if history != state_file:
+        history.parent.mkdir(parents=True, exist_ok=True)
+        history.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+    notify_schedule_failure("window_missed", scheduled_at)
+    return 2
+
+
 def run_scheduled(scheduled_at=None):
     now = datetime.now()
     if not in_schedule_window(now, scheduled_at):
         window = (f"{scheduled_at:%Y-%m-%d %H:%M}—{scheduled_at + timedelta(minutes=10):%H:%M}"
                   if scheduled_at is not None else "06:00—06:10")
         log(f"不在{window}启动窗口；跳过睡眠后迟到补跑，不下单或付款")
-        return 0
-    if not PYTHON.is_file() or not os.access(PYTHON, os.X_OK) or not ENTRY.is_file():
-        log("项目Python或六场景入口不存在，停止任务")
-        notify_schedule_failure("entry_missing")
-        return 2
+        # 提前调用及已过期的单次任务不通知、不占用当前计划的去重记录。
+        if (scheduled_at is None and now.time() < WINDOW_START) or (
+                scheduled_at is not None and (now < scheduled_at or now.date() != scheduled_at.date())):
+            return 0
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
     with (REPORT_DIR / ".ios-scheduled.lock").open("a+") as lock:
         try:
@@ -180,29 +200,37 @@ def run_scheduled(scheduled_at=None):
         except BlockingIOError:
             log("已有定时任务执行中，跳过重复触发")
             return 0
-        state_file = REPORT_DIR / "ios_schedule_result.json"
+        marker = notification_marker(scheduled_at)
+        state_file = (marker.with_name("schedule_result.json") if scheduled_at is not None
+                      else REPORT_DIR / "ios_schedule_result.json")
         previous = json.loads(state_file.read_text(encoding="utf-8")) if state_file.exists() else {}
         if previous.get("date") == now.date().isoformat():
-            log("当天已启动过定时批次，不因失败或重新唤醒自动重跑")
+            log("本次计划已启动过，不因失败或重新唤醒自动重跑")
             return 0
-        if notification_marker().exists():
-            log("当天任务通知已处理，不因启动失败或重新唤醒自动重跑")
+        if marker.exists():
+            log("本次计划通知已处理，不因启动失败或重新唤醒自动重跑")
             return 0
+        if not in_schedule_window(now, scheduled_at):
+            return record_missed_schedule(now, scheduled_at, state_file)
+        if not PYTHON.is_file() or not os.access(PYTHON, os.X_OK) or not ENTRY.is_file():
+            log("项目Python或六场景入口不存在，停止任务")
+            notify_schedule_failure("entry_missing", scheduled_at)
+            return 2
         state = mac_state()
         log("Mac系统已运行；锁屏状态：" + {True: "已锁屏", False: "未锁屏", None: "无法确认"}[state["locked"]])
         if not state["logged_in"]:
             log("未确认当前用户已登录控制台；需先登录Mac，不能自动越过登录或FileVault")
-            notify_schedule_failure("session_unavailable")
+            notify_schedule_failure("session_unavailable", scheduled_at)
             return 2
         if not state["ac_power"]:
             log("Mac未接电，跳过定时批次；防系统休眠保护需要AC供电")
-            notify_schedule_failure("session_unavailable")
+            notify_schedule_failure("session_unavailable", scheduled_at)
             return 2
         with awake_for_run():
             state = mac_state()
             if not state["logged_in"] or not state["ac_power"]:
                 log("唤醒准备期间用户会话或供电发生变化，停止，不启动订单")
-                notify_schedule_failure("session_unavailable")
+                notify_schedule_failure("session_unavailable", scheduled_at)
                 return 2
             # 检测到锁屏时从钥匙串读取密码自动解锁
             if state["locked"]:
@@ -223,22 +251,25 @@ def run_scheduled(scheduled_at=None):
             now = datetime.now()
             if not in_schedule_window(now, scheduled_at):
                 log("准备完成时已超过启动窗口，跳过，不补跑")
-                return 0
+                return record_missed_schedule(now, scheduled_at, state_file)
             record = {"date": now.date().isoformat(), "started_at": now.isoformat(timespec="seconds"),
                       "status": "started", "mac_locked": state["locked"]}
+            if scheduled_at is not None:
+                record["scheduled_at"] = scheduled_at.isoformat(timespec="minutes")
+            state_file.parent.mkdir(parents=True, exist_ok=True)
             state_file.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
             log("已申请点亮显示器及运行期防休眠；屏幕已解锁，准备启动六场景")
             log("启动香港iOS六场景；沿用批次锁、iPhone解锁、安全准备单次重试、最终失败记录后继续与钉钉报告")
             try:
-                exit_code = execute_batch(notification_marker=notification_marker())
+                exit_code = execute_batch(notification_marker=marker)
             except Exception as exc:
                 exit_code = 2
                 log(f"任务启动异常（{type(exc).__name__}），不自动重试")
             record.update(status="completed" if exit_code == 0 else "failed", exit_code=exit_code,
                           finished_at=datetime.now().isoformat(timespec="seconds"))
             state_file.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
-            if not notification_marker().exists():
-                notify_schedule_failure("runner_failed")
+            if not marker.exists():
+                notify_schedule_failure("runner_failed", scheduled_at)
             return exit_code
 
 
@@ -262,7 +293,7 @@ def main(argv=None):
     except Exception as exc:
         log(f"定时入口失败（{type(exc).__name__}），停止，不重跑订单")
         if args.run and in_schedule_window(datetime.now(), args.scheduled_at):
-            notify_schedule_failure("entry_failed")
+            notify_schedule_failure("entry_failed", args.scheduled_at)
         return 2
 
 

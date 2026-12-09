@@ -1,6 +1,7 @@
 """支付衔接及失败订单回查回归：纯 XML/Mock，禁止设备及真实网络。"""
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, PropertyMock
+import json
 import xml.etree.ElementTree as ET
 
 import pytest
@@ -44,6 +45,8 @@ def offline(monkeypatch, tmp_path):
 def ui():
     flow = payment.HKIOSPaymentMixin()
     flow.client = Mock()
+    flow.url_alert_button = Mock(id="offline-url-alert-button", displayed=True, enabled=True)
+    flow.client.return_value.find_elements.return_value = [flow.url_alert_button]
     flow._ios_get_source_xml = Mock()
     flow._ios_get_all_texts = Mock(return_value=[])
     flow._ios_screenshot = Mock()
@@ -175,7 +178,8 @@ def detail(status=8, paid=1, order_no=ORDER):
     (detail(), "completed_paid"), (detail(paid=0), "unresolved"), (detail(status=7), "unresolved"),
     (detail(order_no="OTHER"), "unknown"), ({"code": 10000, "data": {}}, "unknown"),
     ({"code": 10301, "data": {}}, "unknown"), (detail(status=True), "unknown"),
-    (detail(paid=None), "unknown"), (detail(status="8", paid="1"), "completed_paid"),
+    (detail(paid=None), "unknown"), (detail(status="8", paid="1"), "unknown"),
+    (detail(status=8.0), "unknown"), (detail(paid=True), "unknown"),
     ({**detail(paid=0), "properties": {"pay_status": 1}}, "unresolved"),
 ])
 def test_bound_query_only_gets_current_order_and_preserves_flow(response, resolution):
@@ -269,12 +273,86 @@ def url_alert(bundle="com.apple.mobilesafari", label="网址无效", count=1):
     return ET.tostring(root, encoding="unicode")
 
 
+def recorded_safari_url_alert_source():
+    root = ET.fromstring(source("Alipay HK", web=True, bundle="com.apple.mobilesafari"))
+    web = root[0]
+    document = ET.SubElement(web, "XCUIElementTypeOther", visible="false", enabled="true")
+    ET.SubElement(document, "XCUIElementTypeButton", label="Pay Now", visible="true", enabled="true",
+                  x="20", y="200", width="300", height="50")
+    dialog = ET.SubElement(web, "XCUIElementTypeOther", name="SFDialogView", visible="true", enabled="true",
+                           x="20", y="346", width="353", height="121")
+    for text in ("Safari浏览器打不开该网页。", "因为网址无效。"):
+        ET.SubElement(dialog, "XCUIElementTypeTextView", label=text, value=text,
+                      visible="true", enabled="true")
+    ET.SubElement(dialog, "XCUIElementTypeButton", label="好", name="好", visible="true", enabled="true",
+                  x="323", y="423", width="30", height="34")
+    return ET.tostring(root, encoding="unicode")
+
+
+def test_recorded_native_url_dialog_under_webview_is_recognized_without_enabling_pay(ui):
+    ui._ios_get_source_xml.return_value = recorded_safari_url_alert_source()
+    page = ui._ios_payment_page()
+    evidence = ui._ios_url_alert_control(page)
+    assert page["state"] == "dialog" and evidence is not None
+    assert evidence[1][2] == (323, 423, 30, 34)
+    assert page["pay_diagnostic"]["candidate_count"] == 1
+    assert page["pay_diagnostic"]["usable_count"] == 0 and page["pay_nodes"] == []
+    assert ui._ios_safari_click_by_text("Pay Now", 0, 0, exact=True) is False
+    assert ui._ios_safari_click_by_text("好", 999, 999, exact=True) is True
+    ui.url_alert_button.tap.assert_called_once()
+    ui.client.click.assert_not_called()
+
+
+@pytest.mark.parametrize("fault", ["hidden_web", "disabled_web", "hidden_prompt", "disabled_prompt",
+                                   "unknown_prompt", "missing_role", "web_alert", "outside_button",
+                                   "missing_bounds", "duplicate_button", "duplicate_dialog", "other_app",
+                                   "nested_web_prompt", "nested_web_button"])
+def test_recorded_url_dialog_rejects_untrusted_structure(ui, fault):
+    root = ET.fromstring(recorded_safari_url_alert_source())
+    web = root[0]
+    dialog = web[-1]
+    if fault in ("hidden_web", "disabled_web"):
+        web.set("visible" if fault == "hidden_web" else "enabled", "false")
+    elif fault in ("hidden_prompt", "disabled_prompt", "unknown_prompt"):
+        for text in dialog.iter("XCUIElementTypeTextView"):
+            if fault == "unknown_prompt":
+                text.set("label", "SDK authorization"); text.set("value", "SDK authorization")
+            else:
+                text.set("visible" if fault == "hidden_prompt" else "enabled", "false")
+    elif fault == "missing_role":
+        dialog.attrib.pop("name")
+    elif fault == "web_alert":
+        dialog.tag = "XCUIElementTypeAlert"
+    elif fault == "outside_button":
+        dialog[-1].set("x", "360")
+    elif fault == "missing_bounds":
+        dialog.attrib.pop("width")
+    elif fault == "duplicate_button":
+        dialog.append(ET.fromstring(ET.tostring(dialog[-1])))
+    elif fault == "duplicate_dialog":
+        web.append(ET.fromstring(ET.tostring(dialog)))
+    elif fault == "other_app":
+        root.set("bundleId", "com.example.unrelated")
+    else:
+        children = list(dialog)[:-1] if fault == "nested_web_prompt" else [dialog[-1]]
+        nested = ET.SubElement(dialog, "XCUIElementTypeWebView", visible="true", enabled="true")
+        for child in children:
+            dialog.remove(child); nested.append(child)
+    ui._ios_get_source_xml.return_value = ET.tostring(root, encoding="unicode")
+    assert ui._ios_safari_click_by_text("好", 999, 999, exact=True) is False
+    ui.url_alert_button.tap.assert_not_called()
+    ui.client.click.assert_not_called()
+
+
 def test_known_safari_url_alert_cleared_then_pay_once(ui):
     alert = url_alert()
-    web = source("Alipay HK", web=True, pay_count=1)
-    ui._ios_get_source_xml.side_effect = [alert, alert, web, web]
+    web = source("Alipay HK", web=True, pay_count=1, bundle="com.apple.mobilesafari")
+    ui._ios_get_source_xml.return_value = alert
+    ui.url_alert_button.tap.side_effect = lambda: setattr(ui._ios_get_source_xml, "return_value", web)
     assert ui._ios_wait_and_click_alipay_pay_now("test", wait_seconds=5) == "submitted"
-    assert [entry.args for entry in ui.client.click.call_args_list] == [(60, 60), (60, 40)]
+    ui.url_alert_button.tap.assert_called_once()
+    assert [entry.args for entry in ui.client.click.call_args_list] == [(60, 40)]
+    assert ui._alipay_url_alert_state["status"] == "closed_confirmed"
 
 
 @pytest.mark.parametrize("xml", [url_alert(bundle=PASSENGER_BUNDLE_ID),
@@ -382,16 +460,25 @@ def test_link_support_does_not_relax_payment_safety(ui, change):
     ui.client.click.assert_not_called()
 
 
-def test_two_safari_alerts_then_link_pay_now_submit_once(ui):
+def test_persistent_safari_alert_only_closed_once_then_pay_now_once(ui):
     alert, web = url_alert(), safari_pay_source()
-    ui._ios_get_source_xml.side_effect = [alert, alert, alert, alert, web, web]
-    assert ui._ios_wait_and_click_alipay_pay_now("test", wait_seconds=5) == "submitted"
-    assert [call.args for call in ui.client.click.call_args_list] == [(60, 60), (60, 60), (170, 225)]
+    after_tap_reads = 0
+
+    def observe():
+        nonlocal after_tap_reads
+        if ui.url_alert_button.tap.called:
+            after_tap_reads += 1
+        return web if after_tap_reads >= 3 else alert
+
+    ui._ios_get_source_xml.side_effect = observe
+    assert ui._ios_wait_and_click_alipay_pay_now("test", wait_seconds=7) == "submitted"
+    ui.url_alert_button.tap.assert_called_once()
+    assert [call.args for call in ui.client.click.call_args_list] == [(170, 225)]
     ui._ios_get_source_xml.return_value = web
     ui._ios_get_source_xml.side_effect = None
     assert ui._ios_wait_and_click_alipay_pay_now("test", wait_seconds=5) == "submitted"
     assert ui._ios_safari_click_by_text("Pay Now", 0, 0, exact=True) is False
-    assert ui.client.click.call_count == 3
+    assert ui.client.click.call_count == 1
 
 
 def test_link_changed_to_processing_at_recheck_never_clicked(ui):
@@ -1097,7 +1184,8 @@ def test_result_timeout_preserves_redacted_structure_not_payment_content(ui, tmp
     combined = "".join(path.read_text() for path in files)
     assert "SECRET" not in combined and "https://" not in combined and "psp.ac.alipay.com" not in combined
     diagnostic = json.loads(next(path for path in files if path.suffix == ".json").read_text())
-    assert diagnostic["channel_success"] is True and diagnostic["return_control_count"] == 1
+    assert diagnostic["channel_success"] is False and diagnostic["return_control_count"] == 1
+    assert diagnostic["success_candidate"] is True
     assert any(node["role"] == "text_view" for node in diagnostic["controls"])
     assert any(ancestor["visible"] == "false" for node in diagnostic["controls"] for ancestor in node["ancestors"])
     ET.fromstring(next(path for path in files if path.suffix == ".xml").read_text())
@@ -1113,3 +1201,321 @@ def test_result_diagnostic_io_error_does_not_hide_original_timeout(ui, monkeypat
     with pytest.raises(payment.PaymentResultTimeout, match="回跳"):
         ui._ios_complete_alipay_payment("test", return_home=False)
     ui.client.click.assert_not_called()
+
+
+@pytest.mark.parametrize("location", ["address", "address_child", "navigation", "toolbar", "status", "url_text"])
+def test_success_outside_wallet_body_is_not_result_evidence(ui, location):
+    root = ET.fromstring(source("Alipay HK", web=True, bundle="com.apple.mobilesafari"))
+    if location == "address":
+        ET.SubElement(root, "XCUIElementTypeTextField", label="地址", value="SUCCESS", visible="true", enabled="true")
+    elif location == "url_text":
+        ET.SubElement(root[0], "XCUIElementTypeStaticText", label="https://example.invalid/SUCCESS",
+                      visible="true", enabled="true")
+    else:
+        kind = {"address_child": "TextField", "navigation": "NavigationBar", "toolbar": "Toolbar", "status": "StatusBar"}[location]
+        parent = ET.SubElement(root, "XCUIElementType" + kind, visible="true", enabled="true")
+        ET.SubElement(parent, "XCUIElementTypeStaticText", label="SUCCESS", visible="true", enabled="true")
+    ui._ios_get_source_xml.return_value = ET.tostring(root, encoding="unicode")
+    page = ui._ios_payment_page()
+    assert page["state"] != "success" and page["channel_success"] is False
+    assert getattr(ui, "_alipay_success_candidate", False) is False
+    assert getattr(ui, "_alipay_channel_success", False) is False
+    ui.client.click.assert_not_called()
+
+
+@pytest.mark.parametrize("dialog", [False, True])
+@pytest.mark.parametrize("negative,state", [("FAILED", "failed"), ("CANCELLED", "cancelled"), ("Loading", "native_processing")])
+def test_hidden_result_negative_overrides_visible_success_and_residual_pay_now(ui, dialog, negative, state):
+    root = ET.fromstring(recorded_safari_result_source(dialog))
+    body = next(node for node in root.iter("XCUIElementTypeOther") if node.get("y") == "59")
+    ET.SubElement(body, "XCUIElementTypeStaticText", label=negative, visible="true", enabled="true")
+    ET.SubElement(root, "XCUIElementTypeStaticText", label="Alipay HK", visible="true", enabled="true")
+    ET.SubElement(root, "XCUIElementTypeStaticText", label="SUCCESS", visible="true", enabled="true")
+    ET.SubElement(root, "XCUIElementTypeButton", label="Pay Now", visible="true", enabled="true",
+                  x="10", y="50", width="100", height="40")
+    xml = ET.tostring(root, encoding="unicode")
+    page = payment.classify_payment_page(xml)
+    assert page["state"] == state
+    assert page["channel_success"] is False
+    assert page["pay_nodes"] == [] and page["return_nodes"] == []
+    ui._ios_get_source_xml.return_value = xml
+    if state in ("failed", "cancelled"):
+        with pytest.raises(RuntimeError, match="失败或取消"):
+            ui._ios_wait_and_click_alipay_pay_now("offline")
+    else:
+        with pytest.raises(payment.PaymentSDKTransitionTimeout):
+            ui._ios_wait_and_click_alipay_pay_now("offline", wait_seconds=1)
+    ui.client.click.assert_not_called()
+
+
+@pytest.mark.parametrize("unknown", [False, True])
+def test_url_alert_response_unknown_or_persistent_never_clicked_again(ui, unknown):
+    ui._ios_get_source_xml.return_value = url_alert()
+    if unknown:
+        ui.url_alert_button.tap.side_effect = OSError("private-alert-response")
+    assert ui._ios_safari_click_by_text("好", 0, 0, exact=True) is (not unknown)
+    assert ui._alipay_url_alert_attempted is True
+    assert ui._ios_safari_click_by_text("好", 0, 0, exact=True) is False
+    ui.url_alert_button.tap.assert_called_once()
+    ui.client.click.assert_not_called()
+
+
+def test_success_candidate_does_not_close_alert_to_resume_payment(ui):
+    ui._alipay_success_candidate = True
+    ui._ios_get_source_xml.return_value = url_alert()
+    assert ui._ios_safari_click_by_text("好", 0, 0, exact=True) is False
+    ui.client.click.assert_not_called()
+
+
+@pytest.mark.parametrize("dialog", [False, True])
+def test_result_titles_without_amount_or_order_only_record_pending_candidate(ui, dialog):
+    ui._ios_get_source_xml.return_value = recorded_safari_result_source(dialog)
+    page = ui._ios_payment_page()
+    assert page["state"] == ("dialog" if dialog else "pending_success")
+    assert page["success_candidate"] is True and page["channel_success"] is False
+    assert ui._alipay_success_candidate is True
+    assert getattr(ui, "_alipay_channel_success", False) is False
+    assert getattr(ui, "_alipay_bound_paid", False) is False
+    assert ui._ios_wait_and_click_alipay_pay_now("offline") == "pending_success"
+    ui._ios_get_source_xml.return_value = "<broken"
+    assert ui._ios_wait_and_click_alipay_pay_now("offline") == "pending_success"
+    ui.client.click.assert_not_called()
+
+
+def confirm_url_alert_disappeared(ui, clock):
+    ui._ios_get_source_xml.return_value = source("Alipay HK", web=True, bundle="com.apple.mobilesafari")
+    ui._ios_payment_page()
+    clock.now += 1
+    ui._ios_payment_page()
+
+
+def test_two_confirmed_distinct_alert_episodes_then_pay_now_only_once(ui, offline):
+    alert = url_alert(label="Safari浏览器打不开该网页，因为网址无效。")
+    ui._ios_get_source_xml.return_value = alert
+    assert ui._ios_safari_click_by_text("好", 999, 999, exact=True) is True
+    assert ui._ios_safari_click_by_text("好", 999, 999, exact=True) is False
+    confirm_url_alert_disappeared(ui, offline)
+    assert ui._alipay_url_alert_attempted is False
+    ui._ios_get_source_xml.return_value = alert
+    ui.url_alert_button.id = "second-alert-instance"
+    assert ui._ios_safari_click_by_text("好", 999, 999, exact=True) is True
+    assert ui._alipay_url_alert_state["count"] == 2
+    confirm_url_alert_disappeared(ui, offline)
+    ui._ios_get_source_xml.return_value = safari_pay_source()
+    assert ui._ios_wait_and_click_alipay_pay_now("offline", wait_seconds=2) == "submitted"
+    assert ui._ios_safari_click_by_text("Pay Now", 999, 999, exact=True) is False
+    assert ui.url_alert_button.tap.call_count == 2
+    assert [call.args for call in ui.client.click.call_args_list] == [(170, 225)]
+
+
+@pytest.mark.parametrize("disruption", ["<broken", source("Alipay HK"), source("Loading", web=True),
+                                     source("Alipay HK", web=True, alert=True)])
+def test_unconfirmed_gap_does_not_rearm_alert(ui, offline, disruption):
+    alert = url_alert()
+    ui._ios_get_source_xml.return_value = alert
+    assert ui._ios_safari_click_by_text("好", 0, 0) is True
+    ui._ios_get_source_xml.return_value = disruption
+    ui._ios_payment_page()
+    offline.now += 2
+    ui._ios_payment_page()
+    ui._ios_get_source_xml.return_value = alert
+    ui.url_alert_button.displayed = False
+    second = Mock(id="different-id-after-untrusted-gap", displayed=True, enabled=True)
+    ui.client.return_value.find_elements.return_value = [second]
+    assert ui._ios_safari_click_by_text("好", 0, 0) is False
+    ui.url_alert_button.tap.assert_called_once()
+    second.tap.assert_not_called()
+    ui.client.click.assert_not_called()
+
+
+def test_one_clear_frame_cannot_rearm_or_allow_pay_now(ui, offline):
+    ui._ios_get_source_xml.return_value = url_alert()
+    assert ui._ios_safari_click_by_text("好", 0, 0) is True
+    ui._ios_get_source_xml.return_value = safari_pay_source()
+    ui._ios_payment_page()
+    assert ui._ios_safari_click_by_text("Pay Now", 0, 0, exact=True) is False
+    ui._ios_get_source_xml.return_value = url_alert()
+    offline.now += 3
+    assert ui._ios_safari_click_by_text("好", 0, 0, exact=True) is False
+    ui.url_alert_button.tap.assert_called_once()
+    ui.client.click.assert_not_called()
+
+
+def test_unknown_native_close_never_rearmed_even_after_clear_page(ui, offline):
+    ui._ios_get_source_xml.return_value = url_alert()
+    ui.url_alert_button.tap.side_effect = OSError("private-alert-response")
+    assert ui._ios_safari_click_by_text("好", 0, 0) is False
+    confirm_url_alert_disappeared(ui, offline)
+    ui._ios_get_source_xml.return_value = safari_pay_source()
+    assert ui._ios_safari_click_by_text("Pay Now", 0, 0, exact=True) is False
+    ui._ios_get_source_xml.return_value = url_alert()
+    assert ui._ios_safari_click_by_text("好", 0, 0) is False
+    assert ui._alipay_url_alert_state["status"] == "close_response_unknown"
+    ui.url_alert_button.tap.assert_called_once()
+    ui.client.click.assert_not_called()
+
+
+@pytest.mark.parametrize("alert", [url_alert(), recorded_safari_url_alert_source()])
+@pytest.mark.parametrize("old_gone", ["hidden", "stale"])
+def test_consecutive_native_alerts_require_old_button_gone_then_pay_only_once(ui, alert, old_gone):
+    first = ui.url_alert_button
+    second = Mock(id="second-live-alert", displayed=True, enabled=True)
+    ui._ios_get_source_xml.return_value = alert
+
+    def first_closed():
+        if old_gone == "stale":
+            type(first).displayed = PropertyMock(side_effect=payment.WDAStaleElementReferenceError(
+                10, {"error": "stale element reference"}))
+        else:
+            first.displayed = False
+        ui.client.return_value.find_elements.return_value = [second]
+
+    def second_closed():
+        second.displayed = False
+        ui._ios_get_source_xml.return_value = safari_pay_source()
+
+    first.tap.side_effect = first_closed
+    second.tap.side_effect = second_closed
+    assert ui._ios_wait_and_click_alipay_pay_now("offline", wait_seconds=6) == "submitted"
+    assert ui._ios_wait_and_click_alipay_pay_now("offline", wait_seconds=6) == "submitted"
+    first.tap.assert_called_once()
+    second.tap.assert_called_once()
+    assert ui._alipay_url_alert_state["count"] == 2
+    assert ui._alipay_url_alert_state["status"] == "closed_confirmed"
+    ui.client.click.assert_called_once_with(170, 225)
+
+
+@pytest.mark.parametrize("fault", ["old_visible", "old_reappears", "stale_then_visible", "old_read_error", "same_id",
+                                   "unstable_new_id", "missing_previous", "uncertain_first"])
+def test_consecutive_alert_never_replays_unproven_close(ui, fault):
+    ui._ios_get_source_xml.return_value = recorded_safari_url_alert_source()
+    first = ui.url_alert_button
+    if fault == "uncertain_first":
+        first.tap.side_effect = OSError("private-response")
+    assert ui._ios_safari_click_by_text("好", 0, 0) is (fault != "uncertain_first")
+    second = Mock(id="second-live-alert", displayed=True, enabled=True)
+    ui.client.return_value.find_elements.return_value = [second]
+    if fault != "old_visible":
+        first.displayed = False
+    if fault == "old_reappears":
+        type(first).displayed = PropertyMock(side_effect=[False, True])
+    elif fault == "stale_then_visible":
+        type(first).displayed = PropertyMock(side_effect=[payment.WDAStaleElementReferenceError(
+            10, {"error": "stale element reference"}), True])
+    elif fault == "old_read_error":
+        type(first).displayed = PropertyMock(side_effect=OSError("private-element-error"))
+    elif fault == "same_id":
+        second.id = first.id
+    elif fault == "unstable_new_id":
+        third = Mock(id="changed-during-recheck", displayed=True, enabled=True)
+        ui.client.return_value.find_elements.side_effect = [[second], [third]]
+    elif fault == "missing_previous":
+        ui._alipay_url_alert_state["last_control"] = None
+    assert ui._ios_safari_click_by_text("好", 0, 0) is False
+    assert ui._alipay_url_alert_state["count"] == 1
+    first.tap.assert_called_once()
+    second.tap.assert_not_called()
+    ui._ios_get_source_xml.return_value = safari_pay_source()
+    assert ui._ios_safari_click_by_text("Pay Now", 0, 0, exact=True) is False
+    ui.client.click.assert_not_called()
+
+
+def test_untrusted_gap_can_only_recover_after_confirmed_clear_page(ui, offline):
+    ui._ios_get_source_xml.return_value = recorded_safari_url_alert_source()
+    assert ui._ios_safari_click_by_text("好", 0, 0) is True
+    ui._ios_get_source_xml.return_value = "<broken"
+    ui._ios_payment_page()
+    assert ui._alipay_url_alert_state["gap_invalidated"] is True
+    confirm_url_alert_disappeared(ui, offline)
+    assert ui._alipay_url_alert_state["gap_invalidated"] is False
+    assert ui._alipay_url_alert_state["last_control"] is None
+    ui._ios_get_source_xml.return_value = recorded_safari_url_alert_source()
+    second = Mock(id="second-after-confirmed-clear", displayed=True, enabled=True)
+    ui.client.return_value.find_elements.return_value = [second]
+    assert ui._ios_safari_click_by_text("好", 0, 0) is True
+    assert ui._alipay_url_alert_state["count"] == 2
+    second.tap.assert_called_once()
+    ui.client.click.assert_not_called()
+
+
+def test_recurring_known_alerts_have_two_episode_budget(ui, offline):
+    for _ in range(2):
+        ui._ios_get_source_xml.return_value = url_alert()
+        assert ui._ios_safari_click_by_text("好", 0, 0) is True
+        confirm_url_alert_disappeared(ui, offline)
+    ui._ios_get_source_xml.return_value = url_alert()
+    assert ui._ios_safari_click_by_text("好", 0, 0) is False
+    assert ui._alipay_url_alert_state["count"] == 2
+    assert ui.url_alert_button.tap.call_count == 2
+    ui.client.click.assert_not_called()
+
+
+@pytest.mark.parametrize("fault", ["different_id", "duplicate", "hidden", "disabled", "missing_id"])
+def test_url_alert_live_button_identity_and_availability_required(ui, fault):
+    ui._ios_get_source_xml.return_value = url_alert()
+    if fault == "different_id":
+        other = Mock(id="other-button", displayed=True, enabled=True)
+        ui.client.return_value.find_elements.side_effect = [[ui.url_alert_button], [other]]
+    elif fault == "duplicate":
+        ui.client.return_value.find_elements.return_value = [ui.url_alert_button, Mock()]
+    elif fault == "hidden":
+        ui.url_alert_button.displayed = False
+    elif fault == "disabled":
+        ui.url_alert_button.enabled = False
+    else:
+        ui.url_alert_button.id = None
+    assert ui._ios_safari_click_by_text("好", 0, 0) is False
+    ui.url_alert_button.tap.assert_not_called()
+    ui.client.click.assert_not_called()
+    assert getattr(ui, "_alipay_url_alert_attempted", False) is False
+
+
+@pytest.mark.parametrize("fault", ["moved", "different_message", "success", "unknown_dialog"])
+def test_url_alert_changed_on_fresh_snapshot_never_closed(ui, fault):
+    alert = url_alert()
+    if fault == "moved":
+        root = ET.fromstring(alert)
+        root[0][-1].set("y", "500")
+        fresh = ET.tostring(root, encoding="unicode")
+    elif fault == "different_message":
+        fresh = url_alert(label="Safari浏览器打不开该网页，因为网址无效。")
+    elif fault == "success":
+        fresh = source("Alipay HK", "SUCCESS", web=True)
+    else:
+        fresh = url_alert(label="SDK authorization")
+    ui._ios_get_source_xml.side_effect = [alert, fresh]
+    assert ui._ios_safari_click_by_text("好", 0, 0) is False
+    ui.url_alert_button.tap.assert_not_called()
+    ui.client.click.assert_not_called()
+
+
+@pytest.mark.parametrize("fault", ["two_dialogs", "web_dialog", "hidden_parent", "disabled_parent", "static_text_only"])
+def test_url_alert_only_one_real_native_button_in_native_dialog(ui, fault):
+    root = ET.fromstring(url_alert())
+    dialog = root[0]
+    if fault == "two_dialogs":
+        root.append(ET.fromstring(ET.tostring(dialog)))
+    elif fault in ("web_dialog", "hidden_parent", "disabled_parent"):
+        root.remove(dialog)
+        parent = ET.SubElement(root, "XCUIElementTypeWebView" if fault == "web_dialog" else "XCUIElementTypeOther",
+                               visible="false" if fault == "hidden_parent" else "true",
+                               enabled="false" if fault == "disabled_parent" else "true")
+        parent.append(dialog)
+    else:
+        dialog[-1].tag = "XCUIElementTypeStaticText"
+    ui._ios_get_source_xml.return_value = ET.tostring(root, encoding="unicode")
+    assert ui._ios_safari_click_by_text("好", 0, 0) is False
+    ui.url_alert_button.tap.assert_not_called()
+    ui.client.click.assert_not_called()
+
+
+def test_persistent_alert_timeout_saves_only_safe_close_diagnostic(ui, tmp_path):
+    ui._ios_get_source_xml.return_value = url_alert(label="Safari浏览器打不开该网页，因为网址无效。")
+    with pytest.raises(payment.PaymentSDKTransitionTimeout):
+        ui._ios_wait_and_click_alipay_pay_now("offline", wait_seconds=3)
+    ui.url_alert_button.tap.assert_called_once()
+    ui.client.click.assert_not_called()
+    saved = json.loads(next((tmp_path / "diagnostics").glob("*_alipay_pay_now.json")).read_text())
+    assert saved["url_alert"] == {"count": 1, "status": "awaiting_clear", "uncertain": False, "close_pending": True}
+    text = json.dumps(saved)
+    assert "offline-url-alert-button" not in text and "Safari浏览器" not in text

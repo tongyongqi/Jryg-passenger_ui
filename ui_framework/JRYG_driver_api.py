@@ -90,6 +90,8 @@ AREA_CODE = "+852"
 
 # 默认超时（秒）
 DEFAULT_TIMEOUT = 15
+# 支付后同订单只读查询的网络失败重试预算（不作用于任何写请求）。
+COMPLETION_READ_RETRIES = 2
 # 派单轮询间隔（秒）
 POLLING_INTERVAL = 2
 # 派单轮询最大等待（秒），与 order_validation.dispatch_timeout 对齐
@@ -129,6 +131,17 @@ def _exception_chain(error, include_context=True):
         if include_context and not current.__suppress_context__:
             pending.append(current.__context__)
     return chain
+
+
+def _completion_read_retryable(error):
+    """只识别GET传输超时/断连；不重试业务、解析、代理或证书错误。"""
+    # _get仅将ConnectionError包装为RuntimeError；不泛化其他RuntimeError。
+    if type(error) is RuntimeError and isinstance(error.__cause__, requests.exceptions.ConnectionError):
+        error = error.__cause__
+    if not isinstance(error, (requests.exceptions.Timeout, requests.exceptions.ConnectionError)):
+        return False
+    excluded = (requests.exceptions.ProxyError, requests.exceptions.SSLError)
+    return not any(isinstance(item, excluded) for item in _exception_chain(error, include_context=False))
 
 
 def _exception_summary(error):
@@ -1031,8 +1044,20 @@ class DriverAPIFlow:
                        "service_status": STATUS_DESTINATION, "latitude": end_lat, "longitude": end_lng})
         self.last_phase = "bill"
         self._bill_attempted = True
+        bill_amount = None
+        if self.args.car_type == "meter" and self.args.fare not in (None, "") and self.args.surcharge not in (None, ""):
+            from decimal import Decimal, InvalidOperation
+
+            try:
+                fare, surcharge = Decimal(str(self.args.fare)), Decimal(str(self.args.surcharge))
+                if not fare.is_finite() or not surcharge.is_finite() or fare < 0 or surcharge < 0 or fare + surcharge <= 0:
+                    raise InvalidOperation
+                bill_amount = format(fare + surcharge, "f")
+            except InvalidOperation:
+                raise RuntimeError("同单账单金额非法，不提交账单或付款") from None
         self.api.confirm_bill(fare=self.args.fare if self.args.car_type == "meter" else None,
                               surcharge=self.args.surcharge if self.args.car_type == "meter" else None)
+        self.submitted_bill = {"order_no": self.bound_order_no, "amount": bill_amount}
         self.last_phase = "unpaid"
         if self.args.payment == "cash":
             if not self.args.cash_collected or self._cash_attempted:
@@ -1055,9 +1080,9 @@ class DriverAPIFlow:
                 return snapshot
             order = self._detail_order(response, ("order_status", "pay_status"), "只读行程回查")
             values = [order["order_status"], order["pay_status"]]
-            if any(isinstance(value, bool) or not re.fullmatch(r"\d{1,3}", str(value)) for value in values):
+            if any(type(value) is not int for value in values):
                 return snapshot
-            status, paid = map(int, values)
+            status, paid = values
             snapshot.update(order_status=status, pay_status=paid, source=PATH_TRIP_DETAIL,
                             resolution="completed_paid" if status == 8 and paid == 1 else "unresolved")
         except Exception as exc:
@@ -1065,19 +1090,49 @@ class DriverAPIFlow:
         return snapshot
 
     def wait_completed(self):
+        """总时限内有界重试同订单GET；只有完整完成/已支付凭据才返回。"""
         if not self.bound_order_no or self.order_no != self.bound_order_no or self.awaiting_new_order:
             raise RuntimeError("没有绑定本次新订单，不能核验完成结果")
+        bound = self.bound_order_no
         deadline = time.monotonic() + self.args.payment_timeout
-        while time.monotonic() < deadline:
-            response = self.api._get(PATH_TRIP_DETAIL, {"order_no": self.bound_order_no},
-                                     timeout=max(0.1, min(DEFAULT_TIMEOUT, deadline - time.monotonic())))
-            order = self._detail_order(response, ("order_status", "pay_status"), "行程详情")
-            if str(order["order_status"]) == "8" and str(order["pay_status"]) == "1":
-                self.completion_verification = {"order_no": self.bound_order_no,
-                                                "order_status": 8, "pay_status": 1,
-                                                "source": PATH_TRIP_DETAIL}
-                self.last_phase = "complete"
-                return self.completion_verification
+        retries = 0
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            if self.bound_order_no != bound or self.order_no != bound or self.awaiting_new_order:
+                raise RuntimeError("支付核验期间订单绑定发生变化，停止，不查询其他订单")
+            # connect和read共同受剩余预算约束，不延长payment_timeout。
+            request_timeout = min(DEFAULT_TIMEOUT, remaining / 2)
+            try:
+                response = self.api._get(PATH_TRIP_DETAIL, {"order_no": bound},
+                                         timeout=(request_timeout, request_timeout), refresh_token=False)
+            except (requests.exceptions.Timeout, requests.exceptions.ConnectionError, RuntimeError) as exc:
+                if not _completion_read_retryable(exc):
+                    raise
+                if retries >= COMPLETION_READ_RETRIES:
+                    logger.warning("【司机接口】同订单支付只读核验网络重试已耗尽（%s）；不重付、不重提账单",
+                                   _exception_summary(exc))
+                    raise
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("同订单支付只读核验网络异常且总时限已到，不重复付款") from exc
+                retries += 1
+                logger.warning("【司机接口】同订单支付只读核验网络异常（%s），准备重试GET %d/%d，order=%s；不重新登录、不重付、不重提账单",
+                               _exception_summary(exc), retries, COMPLETION_READ_RETRIES, bound)
+            else:
+                if time.monotonic() >= deadline:
+                    break
+                if self.bound_order_no != bound or self.order_no != bound or self.awaiting_new_order:
+                    raise RuntimeError("支付核验期间订单绑定发生变化，停止，不使用错单凭据")
+                order = self._detail_order(response, ("order_status", "pay_status"), "行程详情")
+                if type(order["order_status"]) is not int or type(order["pay_status"]) is not int:
+                    raise RuntimeError("行程详情状态必须是原始整数，停止，不转换或猜测支付成功")
+                if order["order_status"] == 8 and order["pay_status"] == 1:
+                    self.completion_verification = {"order_no": bound,
+                                                    "order_status": 8, "pay_status": 1,
+                                                    "source": PATH_TRIP_DETAIL}
+                    self.last_phase = "complete"
+                    return self.completion_verification
             time.sleep(min(POLLING_INTERVAL, max(0, deadline - time.monotonic())))
         raise TimeoutError("本次订单未在时限内完成且支付，不重提账单、不重复付款")
 

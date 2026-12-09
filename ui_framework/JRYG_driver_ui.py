@@ -63,8 +63,20 @@ class DriverDispatchTimeout(TimeoutError):
 
 
 def visible_nodes(root):
-    """司机操作仅允许明确visible=true的节点，避免点到隐藏订单控件。"""
-    return [node for node in root.iter() if node.get("visible") == "true"]
+    """仅接受明确可见节点及未被隐藏祖先遮挡的订单证据。"""
+    result = []
+
+    def visit(node, visible=True):
+        visible = visible and node.get("visible") != "false"
+        if not visible:
+            return
+        if node.get("visible") == "true":
+            result.append(node)
+        for child in node:
+            visit(child, visible)
+
+    visit(root)
+    return result
 
 
 def node_text(node):
@@ -107,12 +119,13 @@ def read_fixed_fare(root):
 
 def read_order_no(root, *, excluded=(), expected=None):
     """读取唯一真实订单号，可排除启动前已完成订单并核对当前绑定订单，不使用兜底。"""
-    values = {node_text(n).strip() for n in visible_nodes(root)}
-    orders = {value for value in values if re.fullmatch(r"[A-Z0-9]{12}", value)
-              and any(c.isdigit() for c in value) and any(c.isalpha() for c in value)}
+    values = [node_text(n).strip() for n in visible_nodes(root)
+              if n.tag in ("XCUIElementTypeStaticText", "XCUIElementTypeTextField")]
+    orders = [value for value in values if re.fullmatch(r"[A-Z0-9]{12}", value)
+              and any(c.isdigit() for c in value) and any(c.isalpha() for c in value)]
     if len(orders) != 1:
         raise RuntimeError("司机页面订单号缺失或不唯一，停止同订单核验")
-    order_no = orders.pop()
+    order_no = orders[0]
     if order_no in excluded:
         raise RuntimeError("司机页面是启动前已完成的旧订单，不能作为本次运行结果")
     if expected is not None and order_no != expected:
@@ -222,6 +235,7 @@ class DriverUIFlow:
         self.last_phase = None
         self.deadline = None
         self.order_no = None
+        self.completion_verification = None
         self.resume_phase = None
         self.bill_total = None
         self.completed_before_run = set()
@@ -596,9 +610,9 @@ class DriverUIFlow:
         self.wait_for({"unpaid", "complete"})
 
     def ensure_online(self, *, resume_existing=False):
-        """仅未完成订单可返回True续跑；启动前已完成订单记录后返回听单，允许新下单。
+        """新单模式发现旧活动/待付单即停止；明确续跑模式只保留当前页面。
 
-        仅出车命令默认不推进旧行程；已完成旧订单不绑定为本次订单号或成功结果。
+        仅已完成且已支付的旧订单可记录后返回听单，不计本次新单成功。
         """
         self.resume_phase = None
         self.order_no = None
@@ -623,16 +637,14 @@ class DriverUIFlow:
                 self.order_no = read_order_no(root, excluded=self.completed_before_run)
             LOG.info("检测到未完成订单：%s；保留当前页面，继续剩余流程，不重新出车或下单", PHASE_NAMES[phase])
             return True
-        if phase in ACTIVE_ORDER_PHASES - {"unpaid"}:
-            LOG.info("检测到其他乘客残留行程：%s；先流转完成再返回听单，不跳过", PHASE_NAMES[phase])
-            root, phase = self._drain_stale_order(root, phase)
-        if phase in ("unpaid", "complete"):
+        if phase in ACTIVE_ORDER_PHASES:
+            self.last_phase = phase
+            self.snapshot("existing_order_blocks_new_order")
+            raise RuntimeError("司机UI存在活动或待付旧单，停止新下单；不推进旧行程、不确认旧账单、不付款")
+        if phase == "complete":
             drained_order = read_order_no(root, excluded=self.completed_before_run)
             self.completed_before_run.add(drained_order)
-            if phase == "unpaid":
-                LOG.info("残留订单 %s 已提交账单待支付；记录后返回听单，不计入本次结果", drained_order)
-            else:
-                LOG.info("启动前订单 %s 已完成且已支付；仅返回听单，不计入本次结果，继续新下单", drained_order)
+            LOG.info("启动前订单 %s 已完成且已支付；仅返回听单，不计入本次结果，继续新下单", drained_order)
             root, phase = self._back_from_unpaid_to_online(root)
         if phase == "offline":
             # 出车可能触发网络/定位异常弹窗，最多重试 3 次
@@ -668,68 +680,24 @@ class DriverUIFlow:
         return False
 
     def _drain_stale_order(self, root, phase):
-        """流转其他乘客的残留行程到 unpaid/complete，再返回听单继续新下单。
-
-        复用 run() 的状态推进逻辑（滑块/按钮），不取消订单、不模拟定位。
-        到达 unpaid 或 complete 后停止，交由调用方返回听单。
-        """
-        transitions = {"departure": {"pickup"}, "pickup": {"onboard"},
-                       "onboard": {"tail", "destination"}, "destination": {"bill", "unpaid", "complete"},
-                       "bill": {"unpaid", "complete"}}
-        drain_phases = set(transitions) | {"tail"}
-        LOG.info("开始流转残留行程，当前阶段：%s", PHASE_NAMES.get(phase, phase))
-        while phase in drain_phases:
-            self.last_phase = phase
-            if phase in ("tail", "destination") and self.destination_not_before is None:
-                self.destination_not_before = time.monotonic() + 30
-            if phase == "destination":
-                root = self.wait_before_destination()
-            if phase == "tail":
-                self.enter_tail(root)
-            elif phase == "bill":
-                # 残留行程不输入车费/附加费，直接滑动确认收款流转到 unpaid/complete
-                LOG.info("残留行程确认账单：不输入金额，直接滑动確認收款")
-                self.act(root, ACTION_LABELS["bill"])
-            else:
-                self.act(root, ACTION_LABELS[phase])
-            try:
-                root, phase = self.wait_for(transitions.get(phase, {"unpaid", "complete"}))
-            except TimeoutError:
-                root = self.root()
-                observed = self.detect_phase(root)
-                self._check_device_availability(observed)
-                if observed != phase and observed in ({"unpaid", "complete"} | transitions.get(phase, set())):
-                    LOG.info("残留行程%s边界已进入%s", PHASE_NAMES.get(phase, phase), PHASE_NAMES.get(observed, observed))
-                    phase = observed
-                    continue
-                self.last_phase = observed
-                raise RuntimeError(
-                    f"残留行程流转失败：{PHASE_NAMES.get(phase, phase)}操作后出现{PHASE_NAMES.get(observed, observed)}；"
-                    "停止，保留订单供确认"
-                )
-            if phase in ("unpaid", "complete"):
-                break
-        if phase not in ("unpaid", "complete"):
-            self.last_phase = phase
-            raise RuntimeError(f"残留行程流转后未到达完成或未支付阶段，当前：{PHASE_NAMES.get(phase, phase)}")
-        LOG.info("残留行程已流转至：%s", PHASE_NAMES.get(phase, phase))
-        return root, phase
+        """保留旧入口但禁止自动流转未授权旧单，不产生司机或付款副作用。"""
+        self.last_phase = phase
+        self.awaiting_new_order = False
+        raise RuntimeError("旧单自动流转已禁用；保留现场，不推进、不确认旧账单或付款")
 
     def _back_from_unpaid_to_online(self, root):
-        """从 unpaid/complete 页面返回听单页，允许新订单继续。"""
+        """只在已完成且已支付的旧单详情返回听单，不允许未付旧单放行新单。"""
         phase = self.detect_phase(root)
+        if phase != "complete":
+            self.last_phase = phase
+            self.awaiting_new_order = False
+            raise RuntimeError("旧单未完成且已付，保留当前页面，不返回听单放行新单")
+        read_order_no(root)
         labels = ("返回首頁", "返回", "ca_icon_back_black", "ca icon back black")
-        if phase == "complete":
-            if find_label(root, labels) is not None:
-                self.act(root, labels)
-            else:
-                self.back_from_paid_detail(root)
-        elif phase == "unpaid":
-            LOG.info("残留订单未支付，尝试返回首页；不自动取消订单")
-            if find_label(root, labels) is not None:
-                self.act(root, labels)
-            else:
-                self.back_from_paid_detail(root)
+        if find_label(root, labels) is not None:
+            self.act(root, labels)
+        else:
+            self.back_from_paid_detail(root)
         root, phase = self.wait_for_entry_page()
         if phase == "offline":
             self.act(root, ACTION_LABELS["offline"])
@@ -910,6 +878,11 @@ class DriverUIFlow:
                 time.sleep(self.args.interval)
             else:
                 raise TimeoutError("本次订单详情未确认已完成且已支付")
+        read_order_no(root, excluded=self.completed_before_run, expected=self.order_no)
+        if self.detect_phase(root) != "complete":
+            raise RuntimeError("司机同订单终态不是已完成且已支付，不生成完成凭据")
+        self.completion_verification = {"order_no": self.order_no, "completed_label": "已完成",
+                                        "paid_label": "已支付", "source": "driver_ui"}
         self.last_phase = "complete"
         self.snapshot("completed_paid")
         LOG.info("司机同订单详情已确认完成且已支付：%s", self.order_no)

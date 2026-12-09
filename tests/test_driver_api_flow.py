@@ -187,20 +187,248 @@ def test_wrong_or_incomplete_payment_evidence_fails(flow, detail):
     assert flow.last_phase != "complete"
 
 
-def test_completion_timeout_does_not_pay_or_resubmit(flow, monkeypatch):
+@pytest.fixture
+def completion_clock(monkeypatch):
+    clock = SimpleNamespace(value=0.0)
+
+    def advance(seconds):
+        clock.value += seconds
+
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock.value)
+    monkeypatch.setattr(module.time, "sleep", Mock(side_effect=advance))
+    return clock
+
+
+@pytest.fixture
+def payment_flow(flow):
     flow.order_no = flow.bound_order_no = ORDER
     flow.awaiting_new_order = False
-    flow.api._get.return_value = trip_order(paid=0)
-    flow.args.payment_timeout = 1
-    monkeypatch.setattr(module.time, "monotonic", Mock(side_effect=[0, 0, 0, 0.5, 2]))
+    flow.last_phase = "unpaid"
+    return flow
+
+
+def test_completion_timeout_does_not_pay_or_resubmit(payment_flow, completion_clock):
+    payment_flow.api._get.return_value = trip_order(paid=0)
+    payment_flow.args.payment_timeout = 1
     with pytest.raises(TimeoutError):
-        flow.wait_completed()
-    flow.api._post.assert_not_called()
-    flow.api.confirm_bill.assert_not_called()
+        payment_flow.wait_completed()
+    payment_flow.api._get.assert_called_once()
+    assert payment_flow.api._get.call_args.kwargs["timeout"] == (0.5, 0.5)
+    assert completion_clock.value == 1
+    payment_flow.api._post.assert_not_called()
+    payment_flow.api.confirm_bill.assert_not_called()
+
+
+@pytest.mark.parametrize("error_type", [requests.exceptions.ReadTimeout, requests.exceptions.ConnectTimeout,
+                                      requests.exceptions.Timeout, requests.exceptions.ConnectionError])
+def test_completion_transport_error_retries_same_order_only(payment_flow, completion_clock, error_type, caplog):
+    error = error_type("private-token private-URL private-card")
+    payment_flow.api._get.side_effect = [error, trip_order()]
+    receipt = payment_flow.wait_completed()
+    assert receipt == {"order_no": ORDER, "order_status": 8, "pay_status": 1, "source": module.PATH_TRIP_DETAIL}
+    assert payment_flow.last_phase == "complete"
+    assert completion_clock.value == module.POLLING_INTERVAL
+    assert len(payment_flow.api._get.call_args_list) == 2
+    for call in payment_flow.api._get.call_args_list:
+        assert call.args == (module.PATH_TRIP_DETAIL, {"order_no": ORDER})
+        assert call.kwargs["refresh_token"] is False
+    payment_flow.api._post.assert_not_called()
+    payment_flow.api.confirm_bill.assert_not_called()
+    payment_flow.api.login.assert_not_called()
+    assert "准备重试GET 1/2" in caplog.text
+    assert "private-token" not in caplog.text and "private-card" not in caplog.text
+    gate = runner.CompletedOrderGate()
+    hook = gate.pytest_runtest_call(SimpleNamespace(
+        instance=SimpleNamespace(driver_ui=payment_flow, completed_order_no=ORDER), nodeid="offline-recovered"))
+    next(hook)
+    with pytest.raises(StopIteration):
+        hook.send(Mock(excinfo=None))
+    assert [row["order_no"] for row in gate.completed_orders] == [ORDER]
+
+
+def test_completion_connection_error_from_real_get_is_retryable(payment_flow, completion_clock):
+    api = module.DriverAPI(base_url="http://example.invalid", mobile="test", code="test")
+    original_session = api.session
+    assert original_session.get_adapter(api.base_url).max_retries.total == 0
+    original_session.close()
+    api.session = Mock()
+    api.token = "offline-token"
+    api.login = Mock(side_effect=AssertionError("只读核验不得重新登录"))
+    response = Mock(status_code=200, json=Mock(return_value=trip_order()))
+    api.session.get.side_effect = [requests.exceptions.ConnectionError("offline-connection"), response]
+    payment_flow.api = api
+    assert payment_flow.wait_completed()["order_no"] == ORDER
+    assert api.session.get.call_count == 2
+    assert all(call.kwargs["params"]["order_no"] == ORDER for call in api.session.get.call_args_list)
+    api.session.post.assert_not_called()
+    api.login.assert_not_called()
+
+
+def test_completion_network_retry_budget_does_not_reset_on_unpaid_response(payment_flow, completion_clock):
+    errors = [requests.exceptions.ReadTimeout("offline-only") for _ in range(3)]
+    payment_flow.api._get.side_effect = [errors[0], trip_order(paid=0), errors[1], trip_order(paid=0),
+                                       errors[2], trip_order()]
+    with pytest.raises(requests.exceptions.ReadTimeout) as failure:
+        payment_flow.wait_completed()
+    assert failure.value is errors[2]
+    assert payment_flow.api._get.call_count == 5
+    assert payment_flow.completion_verification is None
+    assert payment_flow.last_phase == "unpaid"
+    payment_flow.api.confirm_bill.assert_not_called()
+    payment_flow.api._post.assert_not_called()
+
+
+def test_completion_continuous_network_failures_stop_after_two_retries(payment_flow, completion_clock):
+    error = requests.exceptions.ReadTimeout("offline-only")
+    payment_flow.api._get.side_effect = error
+    with pytest.raises(requests.exceptions.ReadTimeout) as failure:
+        payment_flow.wait_completed()
+    assert failure.value is error
+    assert payment_flow.api._get.call_count == 3
+    assert completion_clock.value == 2 * module.POLLING_INTERVAL
+    assert payment_flow.completion_verification is None and payment_flow.last_phase == "unpaid"
+    payment_flow.api.login.assert_not_called()
+    payment_flow.api._post.assert_not_called()
+
+
+@pytest.mark.parametrize("error", [module.DriverBusinessError(10301, "offline-invalid-token"),
+                                 RuntimeError("offline-business"), requests.exceptions.ProxyError("offline-proxy"),
+                                 requests.exceptions.SSLError("offline-certificate"), requests.exceptions.HTTPError("offline-HTTP"),
+                                 requests.exceptions.ChunkedEncodingError("offline-response"), ValueError("offline-JSON")])
+def test_completion_non_retryable_errors_fail_immediately(payment_flow, completion_clock, error):
+    payment_flow.api._get.side_effect = [error, trip_order()]
+    with pytest.raises(type(error)) as failure:
+        payment_flow.wait_completed()
+    assert failure.value is error
+    assert payment_flow.api._get.call_count == 1
+    assert payment_flow.completion_verification is None
+    assert completion_clock.value == 0
+    payment_flow.api.login.assert_not_called()
+    payment_flow.api._post.assert_not_called()
+
+
+@pytest.mark.parametrize("error_type", [requests.exceptions.SSLError, requests.exceptions.ProxyError])
+def test_completion_wrapped_tls_or_proxy_error_is_not_retryable(payment_flow, completion_clock, error_type):
+    error = RuntimeError("offline-wrapper")
+    error.__cause__ = error_type("offline-transport")
+    payment_flow.api._get.side_effect = [error, trip_order()]
+    with pytest.raises(RuntimeError) as failure:
+        payment_flow.wait_completed()
+    assert failure.value is error and payment_flow.api._get.call_count == 1
+    assert payment_flow.completion_verification is None
+
+
+def test_completion_unrelated_exception_context_is_not_retryable(payment_flow, completion_clock):
+    error = RuntimeError("offline-business")
+    error.__context__ = requests.exceptions.ConnectionError("unrelated-prior-error")
+    payment_flow.api._get.side_effect = [error, trip_order()]
+    with pytest.raises(RuntimeError) as failure:
+        payment_flow.wait_completed()
+    assert failure.value is error and payment_flow.api._get.call_count == 1
+
+
+@pytest.mark.parametrize("detail", [trip_order(order_no="OTHER"), {"data": {}},
+                                  {"data": {"order": {"order_status": 8}}}])
+def test_completion_retry_does_not_bypass_wrong_or_incomplete_evidence(payment_flow, completion_clock, detail):
+    payment_flow.api._get.side_effect = [requests.exceptions.ReadTimeout("offline-only"), detail, trip_order()]
+    with pytest.raises(RuntimeError):
+        payment_flow.wait_completed()
+    assert payment_flow.api._get.call_count == 2
+    assert payment_flow.completion_verification is None and payment_flow.last_phase == "unpaid"
+
+
+@pytest.mark.parametrize("returns_paid", [False, True])
+def test_completion_total_deadline_does_not_extend_for_slow_query(payment_flow, completion_clock, returns_paid):
+    payment_flow.args.payment_timeout = 1
+
+    def read(*args, **kwargs):
+        assert kwargs["timeout"] == (0.5, 0.5)
+        completion_clock.value = 1
+        if returns_paid:
+            return trip_order()
+        raise requests.exceptions.ReadTimeout("offline-only")
+
+    payment_flow.api._get.side_effect = read
+    with pytest.raises(TimeoutError):
+        payment_flow.wait_completed()
+    assert payment_flow.api._get.call_count == 1
+    assert payment_flow.completion_verification is None and payment_flow.last_phase == "unpaid"
+    payment_flow.api._post.assert_not_called()
+
+
+def test_completion_retry_uses_remaining_timeout_budget(payment_flow, completion_clock):
+    payment_flow.args.payment_timeout = 17
+
+    def first_read(*args, **kwargs):
+        assert kwargs["timeout"] == (8.5, 8.5)
+        completion_clock.value = 13
+        raise requests.exceptions.ReadTimeout("offline-only")
+
+    calls = 0
+
+    def read(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return first_read(*args, **kwargs)
+        assert kwargs["timeout"] == (1.0, 1.0)  # 首次耗时13秒 + 轮询间隔2秒，剩余2秒。
+        return trip_order()
+
+    payment_flow.api._get.side_effect = read
+    assert payment_flow.wait_completed()["order_no"] == ORDER
+    assert completion_clock.value == 15 and calls == 2
+
+
+@pytest.mark.parametrize("when", ["retry", "response"])
+def test_completion_binding_change_never_queries_or_accepts_other_order(payment_flow, completion_clock, when):
+    def change_binding():
+        payment_flow.order_no = payment_flow.bound_order_no = "OTHER"
+
+    def read(*args, **kwargs):
+        change_binding()
+        if when == "retry":
+            raise requests.exceptions.ReadTimeout("offline-only")
+        return trip_order()
+
+    payment_flow.api._get.side_effect = read
+    with pytest.raises(RuntimeError, match="绑定发生变化"):
+        payment_flow.wait_completed()
+    assert payment_flow.api._get.call_count == 1
+    assert payment_flow.api._get.call_args.args[1] == {"order_no": ORDER}
+    assert payment_flow.completion_verification is None
+
+
+def test_completion_real_get_token_expired_never_logs_in_or_retries(payment_flow, completion_clock):
+    api = module.DriverAPI(base_url="http://example.invalid", mobile="test", code="test")
+    api.session.close()
+    api.session = Mock()
+    api.session.get.return_value = Mock(status_code=200, json=Mock(return_value={"code": 10301, "message": "offline"}))
+    api.login = Mock(side_effect=AssertionError("只读核验不得重新登录"))
+    payment_flow.api = api
+    with pytest.raises(module.DriverBusinessError):
+        payment_flow.wait_completed()
+    api.session.get.assert_called_once()
+    api.session.post.assert_not_called()
+    api.login.assert_not_called()
+    assert payment_flow.completion_verification is None
+
+
+@pytest.mark.parametrize("status,paid", [("8", 1), (8, "1"), (8.0, 1), (8, 1.0), (8, True), (True, 1), (8, None)])
+def test_completion_requires_original_integer_statuses(payment_flow, completion_clock, status, paid):
+    payment_flow.api._get.return_value = trip_order(status=status, paid=paid)
+    with pytest.raises(RuntimeError, match="原始整数"):
+        payment_flow.wait_completed()
+    assert payment_flow.completion_verification is None
+    assert payment_flow.last_phase == "unpaid"
+    payment_flow.api._get.assert_called_once()
+    payment_flow.api._post.assert_not_called()
 
 
 @pytest.mark.parametrize("receipt,accepted", [
     (None, False),
+    ({"order_no": ORDER, "order_status": 8.0, "pay_status": 1, "source": module.PATH_TRIP_DETAIL}, False),
+    ({"order_no": ORDER, "order_status": 8, "pay_status": True, "source": module.PATH_TRIP_DETAIL}, False),
+    ({"order_no": ORDER, "order_status": "8", "pay_status": "1", "source": module.PATH_TRIP_DETAIL}, False),
     ({"order_no": "OTHER", "order_status": 8, "pay_status": 1, "source": module.PATH_TRIP_DETAIL}, False),
     ({"order_no": ORDER, "order_status": 8, "pay_status": 0, "source": module.PATH_TRIP_DETAIL}, False),
     ({"order_no": ORDER, "order_status": 8, "pay_status": 1, "source": module.PATH_TRIP_DETAIL}, True),
@@ -723,15 +951,27 @@ def test_environment_selects_driver_backend(monkeypatch, override, enabled):
 @pytest.mark.parametrize("car,payment,channel", [("charter", "alipay", ""), ("charter", "bankcard", ""),
                                                 ("meter", "epayment", "alipay"), ("meter", "epayment", "bankcard"),
                                                 ("meter", "cash", "")])
-def test_five_passenger_ui_scenarios_use_api_without_driver_pages(flow, monkeypatch, car, payment, channel):
+@pytest.mark.parametrize("network_failures", [0, 1, 2, 3])
+def test_five_passenger_ui_scenarios_use_api_without_driver_pages(flow, monkeypatch, car, payment, channel,
+                                                                 network_failures, completion_clock):
     from ui_framework import JRYG_order_flow as orders
     monkeypatch.setitem(orders.SETTINGS, "driver_api", {"enabled": True})
     monkeypatch.setattr(module, "DriverAPI", Mock(return_value=flow.api))
     monkeypatch.setattr(orders, "DriverUIFlow", Mock(side_effect=AssertionError("禁止司机 UI")))
     flow.api.get_serving_order.return_value = {"data": {}}
-    flow.api._get.side_effect = lambda uri, *args, **kwargs: (service_order() if uri == module.PATH_SERVICE_DETAIL
-                                                           else trip_order() if uri == module.PATH_TRIP_DETAIL
-                                                           else {"data": {}})
+    failures_left = network_failures
+    read_error = requests.exceptions.ReadTimeout("offline-only private-query-detail")
+
+    def read_order(uri, *args, **kwargs):
+        nonlocal failures_left
+        if uri == module.PATH_TRIP_DETAIL:
+            if failures_left:
+                failures_left -= 1
+                raise read_error
+            return trip_order()
+        return service_order() if uri == module.PATH_SERVICE_DETAIL else {"data": {}}
+
+    flow.api._get.side_effect = read_order
     instance = TestOrderBase()
     instance.CAR_TYPE, instance.PAYMENT, instance.FINAL_PAYMENT = car, payment, channel
     instance.client = Mock()
@@ -741,10 +981,23 @@ def test_five_passenger_ui_scenarios_use_api_without_driver_pages(flow, monkeypa
         setattr(instance, name, Mock())
     instance._click_call_and_check_login_then_retry = Mock(return_value=True)
     instance._charter_click_call_and_select_payment = Mock(return_value=True)
-    instance.test_order_flow()
+    if network_failures <= module.COMPLETION_READ_RETRIES:
+        instance.test_order_flow()
+        assert instance.completed_order_no == ORDER
+        assert instance.driver_ui.last_phase == "complete"
+        assert instance.driver_ui.completion_verification["order_no"] == ORDER
+    else:
+        with pytest.raises(requests.exceptions.ReadTimeout) as failure:
+            instance.test_order_flow()
+        assert failure.value is read_error
+        assert instance.completed_order_no is None
+        assert instance.driver_ui.completion_verification is None
+        assert instance.driver_ui.last_phase == "unpaid"
+        assert instance.order_resolution["resolution"] == "completed_paid"
     assert isinstance(instance.driver_ui, module.DriverAPIFlow)
-    assert instance.completed_order_no == ORDER
-    assert instance.driver_ui.last_phase == "complete"
+    queries = [call for call in flow.api._get.call_args_list if call.args[0] == module.PATH_TRIP_DETAIL]
+    assert len(queries) == network_failures + 1  # 耗尽后包含一次诊断，但不把诊断当成功。
+    assert all(call.args[1] == {"order_no": ORDER} and call.kwargs["refresh_token"] is False for call in queries)
     instance._ios_configure_addresses.assert_called_once()
     instance._ios_select_car_type.assert_called_once()
     if car == "meter" and payment == "epayment":

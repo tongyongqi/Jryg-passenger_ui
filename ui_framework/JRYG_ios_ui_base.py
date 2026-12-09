@@ -1550,141 +1550,135 @@ class iOSBase(HKIOSPaymentMixin):
         time.sleep(2)
 
     def _ios_fill_bank_card_form(self, tag):
-        """填写银行卡信息并提交支付。
+        """唯一信用卡表单内按标签填写；字段及付款只尝试一次，未知响应不重提。"""
+        from ui_framework.JRYG_ios_payment import (BANK_CARD_FIELD_LABELS, bank_submit_button, bank_button_amount,
+                                                  anchored_bank_field, bank_keyboard_done, bank_form_diagnostic,
+                                                  payment_node_xpath, payment_node_bounds)
 
-        点击"確認支付並呼叫"后，如果选择了信用卡/扣帳卡支付方式，
-        会跳转到银行卡信息填写页面（WebView 表单），需要依次填写：
-        卡号 → 月/年 → CVV碼 → 持卡人姓名 → 点击"請支付"按钮。
-
-        :param tag: 日志标签。
-        :return: True 表示已填写并提交，False 表示未检测到银行卡页面。
-        """
-        # 轮询等待银行卡页面加载（最多 15 秒）
-        bank_page_found = False
-        for wait_idx in range(15):
-            page_texts = self._ios_get_all_texts(self.client)
-            if any(kw in t for t in page_texts for kw in E.BANK_PAGE_KEYWORDS):
-                bank_page_found = True
-                logger.info(f"  >> [{tag}] 检测到银行卡填写页面 ({wait_idx+1}s)")
-                break
-            time.sleep(1)
-
-        if not bank_page_found:
-            logger.info(f"  >> [{tag}] 未检测到银行卡填写页面(15s)")
-            return False
-
-        self._ios_screenshot(f"JRYG_ios_{tag}_bank_form_before.png")
-        time.sleep(2)
-
-        # WebView 表单：只有当前聚焦的 TextField 可见，需逐个点击占位文字激活
-        # 占位文案 → 要填入的值
+        if (getattr(self, "_bank_form_attempted", False) is True
+                or getattr(self, "_bank_submit_attempted", False) is True):
+            raise RuntimeError(f"{tag}: 银行卡填写或提交已尝试，禁止重新填写或付款")
+        anchor = self._ios_wait_bank_card_form(tag)
+        self._bank_form_attempted = True
         card_fields = [
-            (["卡號", "卡号", "Card Number"], E.TEST_CARD_NUMBER, "卡号"),
-            (["月 / 年", "月/年", "MM/YY", "Expiry", "有效期"], E.TEST_CARD_EXPIRY, "月/年"),
-            (["CVV", "CVV 碼", "CVV码"], E.TEST_CARD_CVV, "CVV"),
-            (["持卡人姓名", "Name"], E.TEST_CARD_HOLDER, "持卡人姓名"),
+            (BANK_CARD_FIELD_LABELS[0], E.TEST_CARD_NUMBER, "卡号"),
+            (BANK_CARD_FIELD_LABELS[1], E.TEST_CARD_EXPIRY, "月/年"),
+            (BANK_CARD_FIELD_LABELS[2], E.TEST_CARD_CVV, "CVV"),
+            (BANK_CARD_FIELD_LABELS[3], E.TEST_CARD_HOLDER, "持卡人姓名"),
         ]
 
-        for field_idx, (placeholders, value, label) in enumerate(card_fields):
-            ensure_unlocked(self.client)
-            filled = False
-            # CVV/持卡人姓名：占位文字方式不可靠（StaticText 遮挡 TextField），直接用坐标
-            use_placeholder = label not in ("CVV", "持卡人姓名")
+        for placeholders, value, label in card_fields:
+            if not isinstance(value, str) or not value.strip():
+                raise RuntimeError(f"{tag}: 银行卡字段配置无效，停止，不提交")
+            phase = "field_lookup"
+            source = ""
+            try:
+                source = self._ios_get_source_xml()
+                root = ET.fromstring(source)
+                node = anchored_bank_field(root, placeholders, anchor)
+                xpath = payment_node_xpath(root, node)
+                fields = self.client(xpath=xpath).find_elements()
+                if len(fields) != 1 or not fields[0].id or not fields[0].displayed or not fields[0].enabled:
+                    raise RuntimeError("实时输入框不可用或不唯一")
+                field = fields[0]
+                original_field_id = field.id
+                phase = "focus_tap"
+                field.tap()
+                phase = "focus_recheck"
+                live = self._ios_wait_bank_field_focus(tag, placeholders, anchor, xpath, original_field_id)
+                source = self._bank_focus_source
+                phase = "clear_request"
+                live.clear_text()
+                phase = "clear_readback"
+                if live.value not in ("", None, node.get("placeholderValue")):
+                    raise RuntimeError("字段清空未确认")
+                phase = "input_request"
+                live.set_text(value)
+            except Exception as exc:
+                focus = self._bank_focus_state if phase == "focus_recheck" else {}
+                if focus:
+                    source = self._bank_focus_source
+                self._bank_form_diagnostic = bank_form_diagnostic(source)
+                self._bank_form_diagnostic["input_failure"] = {"field_role": label, "operation": phase,
+                                                               "error_type": type(exc).__name__, "focus_check": dict(focus)}
+                if source and phase in ("field_lookup", "focus_tap"):
+                    from pathlib import Path
+                    _diag_dir = Path("report/diagnostics")
+                    _diag_dir.mkdir(parents=True, exist_ok=True)
+                    _ts = int(time.time() * 1000000)
+                    with open(_diag_dir / f"{_ts}_holder_fail_root.xml", "w") as _f:
+                        _f.write(source)
+                    _anchor_xml = ET.tostring(anchor, encoding="unicode")
+                    with open(_diag_dir / f"{_ts}_holder_fail_anchor.xml", "w") as _f:
+                        _f.write(_anchor_xml)
+                self._ios_save_bank_form_diagnostic()
+                logger.warning("【%s】银行卡%s阶段=%s，异常类型=%s，聚焦拒绝码=%s；不重复输入，原始响应及字段内容不记录",
+                               tag, label, phase, type(exc).__name__, focus.get("reason", "not_focus_check"))
+                raise RuntimeError(f"{tag}: {label}输入响应或控件核验未确认（{phase}），停止，不重复填写") from None
+            logger.info("【%s】已按唯一标签填写%s（内容不记录）", tag, label)
 
-            # 方式 1：点击占位文字对应的元素（StaticText 或 TextField）
-            if use_placeholder:
-                for ph in placeholders:
-                    ensure_unlocked(self.client)
-                    try:
-                        el = self.client(
-                            xpath=f'//*[contains(@label, "{ph}") or contains(@value, "{ph}")]')
-                        if el.exists:
-                            el.click()
-                            time.sleep(0.5)
-                            self.client.send_keys(value)
-                            time.sleep(1)
-                            logger.info(f"  >> [{tag}] 已填写{label} (placeholder={ph}，内容不记录)")
-                            filled = True
-                            break
-                    except DeviceUnlockError:
-                        raise
-                    except Exception as e:
-                        logger.warning(f"  >> [{tag}] 填写{label}(ph={ph})异常: {e}")
+        root = ET.fromstring(self._ios_get_source_xml())
+        try:
+            done = bank_keyboard_done(root)
+        except RuntimeError:
+            from pathlib import Path
+            _diag_dir = Path("report/diagnostics")
+            _diag_dir.mkdir(parents=True, exist_ok=True)
+            _ts = int(time.time() * 1000000)
+            with open(_diag_dir / f"{_ts}_keyboard_done_fail.xml", "w") as _f:
+                _f.write(ET.tostring(root, encoding="unicode"))
+            raise
+        if done is not None:
+            xpath = payment_node_xpath(root, done)
+            elements = self.client(xpath=xpath).find_elements()
+            fresh = ET.fromstring(self._ios_get_source_xml())
+            live_done = bank_keyboard_done(fresh)
+            if (live_done is None or payment_node_xpath(fresh, live_done) != xpath
+                    or payment_node_bounds(live_done) != payment_node_bounds(done)):
+                raise RuntimeError(f"{tag}: 收键盘控件变化，不猜坐标")
+            live = self.client(xpath=xpath).find_elements()
+            if (len(elements) != 1 or len(live) != 1 or not elements[0].id or live[0].id != elements[0].id
+                    or not elements[0].displayed or not elements[0].enabled or not live[0].displayed or not live[0].enabled):
+                raise RuntimeError(f"{tag}: 收键盘按钮实时核验失败")
+            self._bank_keyboard_close_attempted = True
+            try:
+                live[0].tap()
+            except Exception:
+                raise RuntimeError(f"{tag}: 收键盘响应未知，停止，不重复点击") from None
 
-            # 方式 2：通过 WDA XML 获取 TextField 坐标直接点击
-            if not filled:
-                ensure_unlocked(self.client)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            root = ET.fromstring(self._ios_get_source_xml())
+            if not any(node.tag == "XCUIElementTypeKeyboard" and node.get("visible") == "true" for node in root.iter()):
                 try:
-                    root = ET.fromstring(self.client.source(format="xml"))
-                    target_tf = None
-                    for node in root.iter():
-                        if "TextField" not in node.tag:
-                            continue
-                        if node.get("visible", "true") == "false":
-                            continue
-                        val = node.get("value", "")
-                        # 优先匹配占位文字（说明该字段未填写）
-                        if any(ph in val for ph in placeholders):
-                            x = int(node.get("x", "0"))
-                            y = int(node.get("y", "0"))
-                            w = int(node.get("width", "0"))
-                            h = int(node.get("height", "0"))
-                            target_tf = (x + w // 2, y + h // 2)
-                            break
-                    # 备选：按 y 排序取第 field_idx 个
-                    if not target_tf:
-                        visible_tfs = []
-                        for node in root.iter():
-                            if "TextField" not in node.tag:
-                                continue
-                            if node.get("visible", "true") == "false":
-                                continue
-                            x = int(node.get("x", "0"))
-                            y = int(node.get("y", "0"))
-                            w = int(node.get("width", "0"))
-                            h = int(node.get("height", "0"))
-                            visible_tfs.append((x + w // 2, y + h // 2))
-                        visible_tfs.sort(key=lambda t: t[1])
-                        if field_idx < len(visible_tfs):
-                            target_tf = visible_tfs[field_idx]
-
-                    if target_tf:
-                        cx, cy = target_tf
-                        self.client.click(cx, cy)
-                        time.sleep(0.5)
-                        self.client.send_keys(value)
-                        time.sleep(1)
-                        logger.info(f"  >> [{tag}] 坐标填写{label} ({cx},{cy}，内容不记录)")
-                        filled = True
-                except DeviceUnlockError:
-                    raise
-                except Exception as e:
-                    logger.warning(f"  >> [{tag}] 坐标填写{label}异常: {e}")
-
-            if not filled:
-                raise RuntimeError(f"{tag}: {label}未填写，停止提交支付")
-
-        self._ios_screenshot(f"JRYG_ios_{tag}_bank_form_filled.png")
-        time.sleep(1)
-
-        # 点击"請支付"按钮提交
-        ensure_unlocked(self.client)
-        logger.info(f"  >> [{tag}] 点击請支付按钮提交支付...")
-        pay_btn = self.client(xpath=E.FINAL_PAY_XPATH)
-        if not pay_btn.exists:
-            poco_btn = self.poco(textMatches=E.FINAL_PAY_POCO_REGEX)
-            if poco_btn.exists():
-                pay_btn = poco_btn
-
-        if pay_btn and (hasattr(pay_btn, "exists") and pay_btn.exists or not hasattr(pay_btn, "exists")):
-            pay_btn.click()
-            logger.info(f"  >> [{tag}] 已点击請支付按钮")
+                    submit = bank_submit_button(root)
+                    break
+                except RuntimeError:
+                    pass
+            time.sleep(min(0.5, max(0, deadline - time.monotonic())))
         else:
-            self.client.click(*E.FINAL_PAY_FALLBACK_COORD)
-            logger.info(f"  >> [{tag}] 物理坐标点击請支付")
+            raise TimeoutError(f"{tag}: 收键盘后完整付款表单未确认，只读等待结束，不重复点击或提交")
+        if bank_button_amount(submit) != bank_button_amount(bank_submit_button(anchor)):
+            raise RuntimeError(f"{tag}: 填写前后付款金额变化，不提交")
+        xpath = payment_node_xpath(root, submit)
+        buttons = self.client(xpath=xpath).find_elements()
+        fresh = ET.fromstring(self._ios_get_source_xml())
+        fresh_submit = bank_submit_button(fresh)
+        if (payment_node_xpath(fresh, fresh_submit) != xpath or bank_button_amount(fresh_submit) != bank_button_amount(submit)
+                or len(buttons) != 1 or not buttons[0].displayed or not buttons[0].enabled):
+            raise RuntimeError(f"{tag}: 付款按钮、金额变化或不可用，不提交")
+        live = self.client(xpath=xpath).find_elements()
+        if (len(live) != 1 or not buttons[0].id or live[0].id != buttons[0].id
+                or not live[0].displayed or not live[0].enabled or not buttons[0].displayed or not buttons[0].enabled):
+            raise RuntimeError(f"{tag}: 付款按钮ID变化或不可用，不提交")
+        self._bank_submit_attempted = True
+        try:
+            buttons[0].tap()
+        except Exception:
+            raise RuntimeError(f"{tag}: 银行卡付款点击响应未知，只允许查询，不重复提交") from None
+        logger.info("【%s】已单次提交银行卡付款，等待认证及同订单到账核验", tag)
         time.sleep(5)
 
-        # 检测是否跳转到 3D Secure OTP 验证页
         self._ios_handle_otp_page(tag)
         return True
 
@@ -1715,7 +1709,16 @@ class iOSBase(HKIOSPaymentMixin):
         """限定沙箱OTP标题所属表单及唯一可输入框，返回精确控件XPath。"""
         if root.get("bundleId") != E.PASSENGER_BUNDLE_ID:
             raise RuntimeError("OTP核验时乘客App不在前台，禁止输入或提交")
-        visible = [node for node in root.iter() if node.get("visible") == "true"]
+        from ui_framework.JRYG_ios_payment import payment_native_nodes, payment_node_available
+
+        # 先收集 WebView 内隐藏 Other 作为可见性豁免，避免误过滤 OTP 输入框
+        parents = {child: parent for parent in root.iter() for child in parent}
+        overrides = set()
+        for node in root.iter():
+            if node.get("visible") == "false" and node.tag in ("XCUIElementTypeOther", "XCUIElementTypeWindow"):
+                overrides.add(node)
+
+        visible, _ = payment_native_nodes(root, (E.PASSENGER_BUNDLE_ID,), overrides)
         if any(node.tag == "XCUIElementTypeAlert" for node in visible):
             raise RuntimeError("OTP页面存在弹窗，禁止输入或提交")
         fields = [node for node in visible
@@ -1727,19 +1730,25 @@ class iOSBase(HKIOSPaymentMixin):
             raise RuntimeError("OTP输入框缺失、不唯一、不可输入或标识不符，禁止提交")
         parents = {child: parent for parent in root.iter() for child in parent}
         parent = parents.get(fields[0])
-        if parent is None or parent.tag != "XCUIElementTypeOther":
-            raise RuntimeError("OTP输入框不在已确认表单内，禁止提交")
+        web = parent
+        while web is not None and web.tag != "XCUIElementTypeWebView":
+            web = parents.get(web)
+        if parent is None or parent.tag != "XCUIElementTypeOther" or web not in visible:
+            raise RuntimeError("OTP输入框不在已确认表单及WebView内，禁止提交")
+        if not payment_node_available(fields[0], parents, overrides):
+            raise RuntimeError("OTP输入框或父容器不可用，禁止提交")
         texts = {(node.get("label") or node.get("name") or "") for node in parent.iter()
                  if node.tag == "XCUIElementTypeStaticText"}
         buttons = [node for node in parent if node.tag == "XCUIElementTypeButton"
                    and node.get("visible") == "true" and node.get("label") == "Verify & Proceed"]
-        if not {"Sandbox Test Page", "One-Time Password (OTP)"}.issubset(texts) or len(buttons) != 1:
-            raise RuntimeError("OTP沙箱标题或同表单验证按钮不符，禁止提交")
+        if (not {"Sandbox Test Page", "One-Time Password (OTP)"}.issubset(texts) or len(buttons) != 1
+                or buttons[0].get("visible") != "true"):
+            raise RuntimeError("OTP沙箱标题或同表单唯一可用验证按钮不符，禁止提交")
         form_xpath = ('//XCUIElementTypeOther[.//XCUIElementTypeStaticText[@label="Sandbox Test Page"]'
                       ' and .//XCUIElementTypeStaticText[@label="One-Time Password (OTP)"]'
                       ' and ./XCUIElementTypeTextField[@visible="true" and @enabled="true" and @placeholderValue="e.g. 123456"]]')
         field_xpath = form_xpath + '/XCUIElementTypeTextField[@visible="true" and @enabled="true" and @placeholderValue="e.g. 123456"]'
-        verify_xpath = form_xpath + '/XCUIElementTypeButton[@visible="true" and @enabled="true" and @label="Verify & Proceed"]'
+        verify_xpath = form_xpath + '/XCUIElementTypeButton[@visible="true" and @label="Verify & Proceed"]'
         return field_xpath, verify_xpath, placeholder
 
     @staticmethod
@@ -1748,14 +1757,20 @@ class iOSBase(HKIOSPaymentMixin):
         return (isinstance(value, str) and isinstance(expected, str) and bool(expected)
                 and value not in ("", placeholder) and expected != placeholder and value == expected)
 
+    def _ios_otp_live_field(self, root, field):
+        field_xpath, verify_xpath, placeholder = self._ios_otp_form(root)
+        live = self.client(xpath=field_xpath).find_elements()
+        if (len(live) != 1 or live[0].id != field.id or not field.displayed or not field.enabled
+                or not live[0].displayed or not live[0].enabled):
+            raise RuntimeError("OTP实时输入框ID变化或不可用，停止，不重复输入")
+        return verify_xpath, placeholder
+
     def _ios_wait_otp_value(self, field, expected, tag, *, clearing=False):
         """仅回读同一元素，最多5秒，不重发输入；异常及日志均不包含验证码。"""
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             try:
-                _, _, placeholder = self._ios_otp_form(ET.fromstring(self.client.source(format="xml")))
-                if not field.displayed or not field.enabled:
-                    raise RuntimeError("OTP目标输入框已不可用")
+                _, placeholder = self._ios_otp_live_field(ET.fromstring(self.client.source(format="xml")), field)
                 value = field.value
             except Exception:
                 raise RuntimeError(f"{tag}: OTP目标控件或回读异常，停止，不提交验证") from None
@@ -1808,6 +1823,7 @@ class iOSBase(HKIOSPaymentMixin):
         deadline = time.monotonic() + wait_seconds
         next_log = time.monotonic()
         reason = "尚未取得支付页面"
+        last_otp_root = None
         logger.info("【%s】等待OTP表单及输入框就绪，最多%s秒，期间不输入或提交", tag, wait_seconds)
         while time.monotonic() < deadline:
             ensure_unlocked(self.client, deadline=deadline)
@@ -1839,23 +1855,36 @@ class iOSBase(HKIOSPaymentMixin):
                         reason = "WDA目标OTP元素尚不唯一、可见或启用"
                     if ready and time.monotonic() < deadline:
                         return fields[0], verify_xpath, placeholder
+            if root is not None:
+                last_otp_root = root
             if time.monotonic() >= next_log:
                 logger.info("【%s】%s；仅等待，剩余%.0f秒", tag, reason, max(0, deadline - time.monotonic()))
                 next_log = time.monotonic() + 5
             time.sleep(min(0.5, max(0, deadline - time.monotonic())))
+        if last_otp_root is not None:
+            from pathlib import Path
+            _diag_dir = Path("report/diagnostics")
+            _diag_dir.mkdir(parents=True, exist_ok=True)
+            _ts = int(time.time() * 1000000)
+            with open(_diag_dir / f"{_ts}_otp_timeout.xml", "w") as _f:
+                _f.write(ET.tostring(last_otp_root, encoding="unicode"))
         raise TimeoutError(
             f"{tag}: {reason}，{wait_seconds}秒内OTP未就绪；未清空、输入或提交验证。"
             "支付请求已发出但结果未确认，请先核对当前交易状态，不要直接重付")
 
     def _ios_handle_otp_page(self, tag):
         """有界等待沙箱OTP框就绪，元素级清空输入并回读确认后，仅提交一次验证。"""
+        if getattr(self, "_otp_input_attempted", False) is True:
+            raise RuntimeError(f"{tag}: OTP输入或验证已尝试，只允许查询，不重复输入或验证")
         field, verify_xpath, placeholder = self._ios_wait_otp_ready(tag)
         otp_code = E.OTP_DEFAULT_CODE
-        if not isinstance(otp_code, str) or not otp_code.strip() or otp_code == placeholder:
+        if not isinstance(otp_code, str) or not otp_code.strip() or otp_code.strip() == placeholder:
             raise RuntimeError(f"{tag}: OTP配置无效，未输入或提交")
+        self._otp_input_attempted = True
         try:
+            self._ios_otp_live_field(ET.fromstring(self.client.source(format="xml")), field)
             field.tap()
-            self._ios_otp_form(ET.fromstring(self.client.source(format="xml")))
+            self._ios_otp_live_field(ET.fromstring(self.client.source(format="xml")), field)
         except Exception:
             raise RuntimeError(f"{tag}: OTP就绪后聚焦或表单核验失败，未提交验证") from None
         logger.info("【%s】OTP目标输入框唯一且可用，使用同一元素输入", tag)
@@ -1872,7 +1901,10 @@ class iOSBase(HKIOSPaymentMixin):
         self._ios_wait_otp_value(field, otp_code, tag)
         logger.info("【%s】OTP实际值回读一致，输入核验通过（内容不记录）", tag)
         try:
-            self._ios_otp_form(ET.fromstring(self.client.source(format="xml")))
+            root = ET.fromstring(self.client.source(format="xml"))
+            live_verify_xpath, _ = self._ios_otp_live_field(root, field)
+            if live_verify_xpath != verify_xpath:
+                raise RuntimeError("OTP表单变化")
             buttons = self.client(xpath=verify_xpath).find_elements()
             if (len(buttons) != 1 or not buttons[0].displayed or not buttons[0].enabled
                     or not field.displayed or not field.enabled
@@ -1880,6 +1912,7 @@ class iOSBase(HKIOSPaymentMixin):
                 raise RuntimeError("OTP输入再次变化或验证按钮不可用")
         except Exception:
             raise RuntimeError(f"{tag}: OTP提交前核验失败，停止，不提交验证") from None
+        self._otp_verify_attempted = True
         try:
             buttons[0].tap()
         except Exception:
@@ -1901,13 +1934,17 @@ class iOSBase(HKIOSPaymentMixin):
                 logger.warning("【%s】3DS结果页面暂不可读取，仅等待，不重复提交", tag)
                 time.sleep(2)
                 continue
+            if current.get("bundleId") not in (E.PASSENGER_BUNDLE_ID, "com.apple.mobilesafari"):
+                raise RuntimeError(f"{tag}: 3DS结果核验时已离开支付App，停止，不重复提交")
             if not any(cur_texts):
                 time.sleep(2)
                 continue
-            if current.get("bundleId") not in (E.PASSENGER_BUNDLE_ID, "com.apple.mobilesafari"):
-                raise RuntimeError(f"{tag}: 3DS结果核验时已离开支付App，停止，不重复提交")
             if any(kw in t for t in cur_texts for kw in ("Payment Failed", "Authentication Failed", "Incorrect OTP", "支付失敗", "支付失败", "驗證失敗", "验证失败")):
                 raise RuntimeError(f"{tag}: 3DS支付验证失败")
+            if any(word.casefold() in text.casefold() for text in cur_texts
+                   for word in ("載入中", "加载中", "查詢中", "查询中", "處理中", "处理中", "Loading", "Processing", "Checking result")):
+                time.sleep(2)
+                continue
             if any(kw in t for t in cur_texts for kw in E.OTP_SUCCESS_KEYWORDS):
                 logger.info(f"  >> [{tag}] 3DS 验证成功")
                 otp_done = True
@@ -1923,18 +1960,10 @@ class iOSBase(HKIOSPaymentMixin):
             self._ios_screenshot(f"JRYG_ios_{tag}_otp_failed.png")
             raise TimeoutError(f"{tag}: 3DS弹层未关闭，停止后续流程")
 
-        # ---- 步骤 7：处理"打開/打开"弹窗返回 App ----
         if otp_done:
             time.sleep(2)
-            cur_texts = self._ios_get_all_texts(self.client)
-            if any(kw in t for t in cur_texts for kw in E.OTP_RETURN_APP_KEYWORDS):
-                open_btn = self.client(text="打開")
-                if not open_btn.exists:
-                    open_btn = self.client(text="打开")
-                if open_btn.exists:
-                    open_btn.click()
-                    logger.info(f"  >> [{tag}] 已点击'打開'返回 App")
-                    time.sleep(5)
+            if self._ios_payment_return_dialog(tag):
+                logger.info("【%s】已单次操作核验过的原生回跳弹窗，仍需同单到账核验", tag)
 
         # 此处仅完成3DS输入、提交及页面退出；到账由司机同订单详情最终核验。
         # 不重复等待/点击 Verify，避免把同一次付款重提。
@@ -1956,21 +1985,40 @@ class iOSBase(HKIOSPaymentMixin):
         raise AssertionError(f"{tag}: {description}未就绪，未继续呼叫或支付")
 
     def _ios_click_payment_text(self, page, labels):
-        """只点击可见可用的完整选项文案，不将渠道说明文字当作选项。"""
-        for node in page.nodes:
-            if node.tag not in ("XCUIElementTypeButton", "XCUIElementTypeStaticText", "XCUIElementTypeCell"):
-                continue
-            if node.get("enabled", "true") == "false":
-                continue
-            for attr in ("label", "name", "value"):
-                text = node.get(attr)
-                if text not in labels:
-                    continue
-                xpath = (f'(//{node.tag}[@visible="true" and @enabled!="false"'
-                         f' and @{attr}="{text}"])[1]')
-                self.client(xpath=xpath).click()
-                return True
-        return False
+        """指定渠道或确认按钮唯一且可用才操作；已选中不重选，未知响应不重发。"""
+        parents = {child: parent for parent in page.root.iter() for child in parent}
+        matches = [node for node in page.nodes
+                   if node.tag in ("XCUIElementTypeButton", "XCUIElementTypeStaticText", "XCUIElementTypeCell")
+                   and any(node.get(attr) in labels for attr in ("label", "name", "value"))]
+        matches = [node for node in matches if not any(node in list(other.iter())[1:]
+                                                       for other in matches if other is not node)]
+        if len(matches) > 1:
+            raise RuntimeError("支付方式或确认按钮不唯一，不选择第一项")
+        if not matches:
+            return False
+        node = matches[0]
+        current = node
+        while current is not None:
+            if current.get("visible") == "false" or current.get("enabled") == "false":
+                return False
+            current = parents.get(current)
+        if node.get("selected") == "true" or node.get("value") == "1":
+            return True
+        signatures = getattr(self, "_route_payment_attempts", None)
+        if not isinstance(signatures, set):
+            signatures = self._route_payment_attempts = set()
+        attr = next(attr for attr in ("label", "name", "value") if node.get(attr) in labels)
+        text = node.get(attr)
+        signature = (node.tag, text)
+        if signature in signatures:
+            raise RuntimeError("同一支付选择步骤已点击但未确认，不重复点击")
+        xpath = f'//{node.tag}[@visible="true" and @enabled!="false" and @{attr}="{text}"]'
+        signatures.add(signature)
+        try:
+            self.client(xpath=xpath).click()
+        except Exception:
+            raise RuntimeError("支付选择点击响应未知，停止，不重复选择或呼叫") from None
+        return True
 
     def _ios_select_meter_payment(self, tag, payment):
         """打表原顺序：打开支付方式面板、选指定方式、确认选择、回到路线页。"""
@@ -2216,34 +2264,5 @@ class iOSBase(HKIOSPaymentMixin):
         return result
 
     def _ios_fill_bank_field(self, field_index, text, label):
-        """通过坐标聚焦并填写银行卡表单字段。
-
-        WebView 表单中只有当前聚焦的 TextField 可见，
-        需通过坐标点击激活后再输入文本，输入完成后关闭键盘。
-
-        :param field_index: 字段索引（0=卡号, 1=月/年, 2=CVV, 3=持卡人姓名）。
-        :param text: 要输入的文本值。
-        :param label: 字段标签（用于日志）。
-        :raises AssertionError: 指定索引的 TextField 不存在时抛出。
-        """
-        # 获取当前页面所有 TextField
-        fields = self._ios_get_textfields()
-        if field_index >= len(fields):
-            raise AssertionError(f"未找到第{field_index + 1}个TextField（{label}），当前仅有{len(fields)}个字段")
-
-        # 点击 TextField 中心坐标聚焦
-        cx, cy = fields[field_index]["cx"], fields[field_index]["cy"]
-        self.client.click(cx, cy)
-        time.sleep(1.5)
-        # 输入文本
-        self.client.send_keys(text)
-        time.sleep(1.5)
-
-        # 验证输入是否成功（重新获取 TextField 列表检查值）
-        fields_after = self._ios_get_textfields()
-        if field_index < len(fields_after):
-            actual = fields_after[field_index]["value"]
-            logger.info(f"  >> {label}输入完成: '{actual}'")
-
-        # 输入完成后关闭键盘
-        self._ios_dismiss_keyboard()
+        """旧索引入口停用，防止绕过银行卡语义定位与单次提交保护。"""
+        raise RuntimeError("禁止按输入框索引填写银行卡，请使用唯一标签表单入口")

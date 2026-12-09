@@ -14,7 +14,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     project = Path(__file__).resolve().parent
     python = project / ".venv/bin/python"
     runner = project / "runners/JRYG_run_hk_ios.sh"
-    if sys.platform != "darwin":
+    if sys.platform != "darwin":                                   
         print("错误：iOS真机自动化需要在macOS上运行。", file=sys.stderr)
         return 2
     if not python.is_file() or not os.access(python, os.X_OK):
@@ -25,13 +25,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 2
 
     args = list(sys.argv[1:] if argv is None else argv)
-    print("香港乘客端iOS：包车两例 + 打表三例（共五例）", flush=True)
+    retry_failed = "--retry-failed" in args
+    if retry_failed:
+        print("香港乘客端iOS：只跑上次批次失败的场景", flush=True)
+        batch_arg = "--retry-failed"
+    else:
+        print("香港乘客端iOS：包车两例 + 打表三例（共五例）", flush=True)
+        batch_arg = "--batch"
     print("乘客端 UI 下单与支付，司机按 driver_api.enabled 配置使用接口辅助；仅确认安全的失败可重试，不重复付款。", flush=True)
     print("请连接USB并信任开发者证书；会检测锁屏并尝试解锁，密码锁无法自动通过时请手动解锁。", flush=True)
     print(f"报告目录：{project / 'report/batches'}", flush=True)
     environment = os.environ.copy()
     environment["HK_IOS_PYTHON"] = str(python)
-    os.execve("/bin/bash", ["/bin/bash", str(runner), "--batch", *args], environment)
+    os.execve("/bin/bash", ["/bin/bash", str(runner), batch_arg, *args], environment)
     return 0
 
 

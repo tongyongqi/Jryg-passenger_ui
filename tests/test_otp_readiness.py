@@ -9,13 +9,13 @@ from ui_framework import JRYG_ios_ui_elements as E
 
 
 OTP = f'''<XCUIElementTypeApplication bundleId="{E.PASSENGER_BUNDLE_ID}">
-<XCUIElementTypeOther visible="true">
+<XCUIElementTypeWebView visible="true" enabled="true"><XCUIElementTypeOther visible="true" enabled="true">
 <XCUIElementTypeStaticText label="安全結帳" visible="true" />
 <XCUIElementTypeStaticText label="Sandbox Test Page" visible="true" />
 <XCUIElementTypeStaticText label="One-Time Password (OTP)" visible="true" />
 <XCUIElementTypeTextField placeholderValue="e.g. 123456" visible="true" enabled="true" />
 <XCUIElementTypeButton label="Verify &amp; Proceed" visible="true" enabled="true" />
-</XCUIElementTypeOther></XCUIElementTypeApplication>'''
+</XCUIElementTypeOther></XCUIElementTypeWebView></XCUIElementTypeApplication>'''
 BLANK = f'''<XCUIElementTypeApplication bundleId="{E.PASSENGER_BUNDLE_ID}">
 <XCUIElementTypeStaticText label="安全結帳" visible="true" />
 <XCUIElementTypeWebView visible="true" enabled="true" />
@@ -139,7 +139,7 @@ def test_incomplete_or_ambiguous_form_never_selected(setup, kind):
     # 不完整或歧义表单不被选中
     flow, _clock = setup
     root = ET.fromstring(OTP)
-    parent = root.find("XCUIElementTypeOther")
+    parent = root.find(".//XCUIElementTypeOther")
     field = parent.find("XCUIElementTypeTextField")
     if kind == "duplicate":
         parent.append(ET.fromstring(ET.tostring(field)))
@@ -196,31 +196,42 @@ def ready_flow(flow, monkeypatch):
     flow.button.tap.side_effect = lambda: setattr(flow.client.source, "return_value", SUCCESS)
 
 
-def test_verified_otp_submitted_once_no_coordinate_or_global_input(setup, monkeypatch, caplog):
-    # 已验证OTP仅提交一次无坐标或全局输入
+@pytest.mark.parametrize("keyboard_visible", [False, True])
+def test_verified_otp_submitted_once_without_keyboard_actions(setup, monkeypatch, caplog, keyboard_visible):
     flow, _clock = setup
     ready_flow(flow, monkeypatch)
+    if keyboard_visible:
+        root = ET.fromstring(OTP)
+        ET.SubElement(root, "XCUIElementTypeKeyboard", visible="true")
+        flow.client.source.return_value = ET.tostring(root, encoding="unicode")
     with caplog.at_level("INFO"):
         flow._ios_handle_otp_page("sandbox")
     flow.field.tap.assert_called_once()
     flow.field.clear_text.assert_called_once()
     flow.field.set_text.assert_called_once_with("654321")
     flow.button.tap.assert_called_once()
+    flow.client.hide_keyboard.assert_not_called()
+    assert all("className" not in call.kwargs for call in flow.client.call_args_list)
     flow.client.click.assert_not_called()
     flow.client.send_keys.assert_not_called()
     assert "654321" not in caplog.text
 
 
-@pytest.mark.parametrize("failure", ["clear", "input", "submit"])
+@pytest.mark.parametrize("failure", ["focus", "clear", "input", "submit"])
 def test_uncertain_action_response_never_retried(setup, monkeypatch, failure):
     # 不确定操作响应不重试
     flow, _clock = setup
     ready_flow(flow, monkeypatch)
-    method = {"clear": flow.field.clear_text, "input": flow.field.set_text, "submit": flow.button.tap}[failure]
+    method = {"focus": flow.field.tap, "clear": flow.field.clear_text,
+              "input": flow.field.set_text, "submit": flow.button.tap}[failure]
     method.side_effect = OSError("response lost")
     with pytest.raises(RuntimeError):
         flow._ios_handle_otp_page("sandbox")
     method.assert_called_once()
+    with pytest.raises(RuntimeError, match="只允许查询"):
+        flow._ios_handle_otp_page("sandbox")
+    method.assert_called_once()
+    assert flow._otp_input_attempted is True
     if failure != "submit":
         flow.button.tap.assert_not_called()
     if failure == "clear":
@@ -236,3 +247,71 @@ def test_wrong_value_readback_prevents_verify(setup, monkeypatch):
         flow._ios_handle_otp_page("sandbox")
     flow.field.set_text.assert_called_once()
     flow.button.tap.assert_not_called()
+
+
+@pytest.mark.parametrize("fault", ["no_web", "hidden_parent", "disabled_parent", "button_disabled", "two_buttons"])
+def test_otp_form_never_uses_wrong_web_or_unready_button(setup, fault):
+    flow, _ = setup
+    root = ET.fromstring(OTP)
+    web = root[0]
+    parent = web[0]
+    if fault == "no_web":
+        web.tag = "XCUIElementTypeOther"
+    elif fault == "hidden_parent":
+        parent.set("visible", "false")
+    elif fault == "disabled_parent":
+        parent.set("enabled", "false")
+    elif fault == "button_disabled":
+        parent[-1].set("enabled", "false")
+    else:
+        parent.append(ET.fromstring(ET.tostring(parent[-1])))
+    assert flow._ios_otp_readiness(root) is None
+    flow.client.http.get.return_value = SimpleNamespace(value=ET.tostring(root, encoding="unicode"))
+    with pytest.raises(TimeoutError):
+        flow._ios_wait_otp_ready("offline", wait_seconds=1)
+    assert_no_actions(flow)
+
+
+def test_otp_input_id_change_after_focus_stops_before_clear(setup, monkeypatch):
+    flow, _ = setup
+    ready_flow(flow, monkeypatch)
+    flow.field.id = "initial-input"
+    replacement = Mock(displayed=True, enabled=True, id="other-input")
+    flow.field.tap.side_effect = lambda: setattr(flow.client, "side_effect", lambda **kwargs: Mock(
+        find_elements=Mock(return_value=[replacement])))
+    with pytest.raises(RuntimeError, match="聚焦或表单核验失败"):
+        flow._ios_handle_otp_page("offline")
+    flow.field.tap.assert_called_once()
+    flow.field.clear_text.assert_not_called()
+    flow.field.set_text.assert_not_called()
+    flow.button.tap.assert_not_called()
+
+
+def test_otp_disabled_button_waits_then_becomes_ready_without_input(setup):
+    flow, clock = setup
+    root = ET.fromstring(OTP)
+    root.find(".//XCUIElementTypeButton").set("enabled", "false")
+    blocked = ET.tostring(root, encoding="unicode")
+    flow.client.http.get.side_effect = lambda *args, **kwargs: SimpleNamespace(value=blocked if clock.now < 3 else OTP)
+    assert flow._ios_wait_otp_ready("offline")[0] is flow.field
+    assert clock.now == 3
+    assert_no_actions(flow)
+
+
+def test_result_processing_does_not_count_as_otp_exit(setup, monkeypatch):
+    flow, _ = setup
+    ready_flow(flow, monkeypatch)
+    processing = SUCCESS.replace("SUCCESS", "Processing")
+    reads = []
+
+    def submitted():
+        flow.client.source.return_value = processing
+        def source(*args, **kwargs):
+            reads.append(None)
+            return processing if len(reads) < 3 else SUCCESS
+        flow.client.source.side_effect = source
+
+    flow.button.tap.side_effect = submitted
+    flow._ios_handle_otp_page("offline")
+    assert len(reads) >= 3
+    flow.button.tap.assert_called_once()

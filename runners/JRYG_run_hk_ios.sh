@@ -58,7 +58,7 @@ fi
 # --collect-only/--co/--help/-h 参数直接透传，跳过环境检查
 for arg in "$@"; do
     case "$arg" in
-        --batch|--collect-only|--co|--help|-h)
+        --batch|--retry-failed|--collect-only|--co|--help|-h)
             exec "$PYTHON" "$BASE_DIR/runners/JRYG_run_main_ios.py" "$@"
             ;;
     esac
