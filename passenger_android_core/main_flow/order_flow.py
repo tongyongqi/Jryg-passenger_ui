@@ -233,6 +233,11 @@ class TestOrderBase(AndroidBase):
                 ordered = self._click_call_and_check_login_then_retry(tag)
             else:
                 ordered = self._charter_click_call_and_select_payment(tag)
+            if (ordered == "blocking_order_completed"
+                    and getattr(self, "_blocking_order_recovered_for_call", False)
+                    and not getattr(self, "_call_submission_started", False)
+                    and not getattr(self, "_prepayment_submission_started", False)):
+                continue
             if ordered is not True:
                 raise RuntimeError(
                     f"{tag}: 下单结果未确认（{ordered}），保留呼叫及预付提交标记；"
@@ -308,6 +313,7 @@ class TestOrderBase(AndroidBase):
                 return
 
             raise RuntimeError(f"{tag}: 接单司机与目标配置不一致，保留当前订单，禁止取消、重下单或重复付款")
+        raise RuntimeError(f"{tag}: 旧单恢复后未在允许次数内完成新订单下单，停止")
 
     # ==================== 主测试方法 ====================
 
@@ -341,19 +347,7 @@ class TestOrderBase(AndroidBase):
         if cleanup_result == "ongoing_order":
             cleanup_result = self._clear_waiting_order(tag)
         if cleanup_result == "ongoing_order":
-            logger.warning("【%s】阶段0检测到遗留订单，按同单真实状态处理，不重复提交已完成动作", tag)
-            if not self._driver_api_grab_and_flow(tag):
-                raise RuntimeError("遗留订单司机流转未确认，停止，不尝试付款或重新下单")
-            try:
-                self.driver_api.wait_completed(self.current_order_no)
-            except Exception as exc:
-                raise RuntimeError("遗留订单付款结果未确认，停止，不重新下单或付款") from exc
-            before = set(getattr(self, "_completed_orders_before_run", set()))
-            before.add(self.current_order_no)
-            self._completed_orders_before_run = before
-            self._android_back_to_home(tag)
-            self.current_order_no = None
-            self.driver_api.order_no = ""
+            self._android_finish_blocking_order(tag)
 
         # ============================================================
         # 阶段 1：UI 下单（乘客进入呼叫中后司机出车接单）
@@ -530,12 +524,7 @@ class TestOrderBase(AndroidBase):
         if result == "cancel_limit_reached":
             return "cancel_limit_reached"
         if result == "ongoing_order":
-            # 检测到"未完成訂單"弹窗，点击"去完成"跳转到订单页，返回让上层打开司机端完成订单
-            logger.warning(f"【{tag}】下单时检测到未完成订单弹窗，点击去完成并稍后通过司机端完成该订单")
-            self._android_click_dialog_button(
-                ["去完成", "去處理", "去处理"], tag=tag, wait_after=3)
-            time.sleep(1)
-            return "ongoing_order"
+            return self._android_handle_unfinished_order_popup(tag)
         if result != "cashier":
             raise RuntimeError(
                 "包车未确认本次预付页面（%s），禁止重新呼叫或进入支付" % result)
@@ -591,12 +580,7 @@ class TestOrderBase(AndroidBase):
         if result == "cancel_limit_reached":
             return "cancel_limit_reached"
         if result == "ongoing_order":
-            # 检测到"未完成訂單"弹窗，点击"去完成"跳转到订单页，返回让上层打开司机端完成订单
-            logger.warning(f"【{tag}】下单时检测到未完成订单弹窗，点击去完成并稍后通过司机端完成该订单")
-            self._android_click_dialog_button(
-                ["去完成", "去處理", "去处理"], tag=tag, wait_after=3)
-            time.sleep(1)
-            return "ongoing_order"
+            return self._android_handle_unfinished_order_popup(tag)
         raise RuntimeError(
             "确认呼叫未获得成功结果（%s），停止并保留现场；禁止换终点、取消或重新呼叫" % result)
 

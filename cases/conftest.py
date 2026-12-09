@@ -2,10 +2,21 @@
 # 本期功能：Android UI 失败留存现场；不重复下单、支付或取消订单
 """Android UI 失败留存现场；不重复下单、支付或取消订单。"""
 
+import os
 from pathlib import Path
 import time
 
 import pytest
+
+
+def pytest_configure(config):
+    if (os.environ.get("HK_ANDROID_DINGTALK_OWNER")
+            or config.getoption("collectonly", default=False)
+            or config.getoption("help", default=False)):
+        return
+    from passenger_android_core.JRYG_dingtalk_notify import ScenarioNotification
+
+    config.pluginmanager.register(ScenarioNotification(), "hk_android_dingtalk")
 
 
 @pytest.hookimpl(hookwrapper=True)

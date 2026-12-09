@@ -114,7 +114,31 @@ def _run_tests(argv=None):
         selected = batch_order(nodes) if options.batch else nodes
     read_only = any(arg in ("--collect-only", "--co", "--help", "-h") for arg in extra_args)
     if options.batch and not read_only:
-        return run_batch(selected, extra_args, run_case=run_case, report_dir=REPORT_DIR, platform="android")
+        if os.environ.get("HK_ANDROID_DINGTALK_OWNER"):
+            return run_batch(selected, extra_args, run_case=run_case, report_dir=REPORT_DIR, platform="android")
+        from passenger_android_core.JRYG_dingtalk_notify import notifications_enabled, send_batch_result, send_text
+
+        results = []
+        os.environ["HK_ANDROID_DINGTALK_OWNER"] = "batch"
+        try:
+            exit_code = run_batch(selected, extra_args, run_case=run_case, report_dir=REPORT_DIR,
+                                  platform="android", result_callback=results.append)
+        finally:
+            os.environ.pop("HK_ANDROID_DINGTALK_OWNER", None)
+        if not notifications_enabled():
+            print("[钉钉通知] 调试期间已暂停发送，仅保留本地报告", flush=True)
+            return exit_code
+        try:
+            sent = (send_batch_result(str(results[0])) if len(results) == 1 else send_text(
+                f"香港乘客端Android五场景自动化\n退出码：{exit_code}\n"
+                "本次未生成批次报告，请核查运行日志；不重跑订单或付款。"
+            )) is True
+        except Exception as exc:
+            print(f"[钉钉通知] 发送异常：{type(exc).__name__}", file=sys.stderr)
+            sent = False
+        if not sent:
+            print(f"[钉钉通知] 发送未确认成功，业务退出码={exit_code}；不重跑测试或付款", file=sys.stderr)
+        return exit_code if exit_code != 0 or sent else 3
     report_file = str(Path(options.report_file).resolve()) if options.report_file else str(
         Path(REPORT_DIR) / "JRYG_test_report_hk.html")
     pytest_args = ["-c", str(BASE_DIR / "pytest.ini"), "-v", "-s", *selected]

@@ -9,6 +9,7 @@ import time
 import xml.etree.ElementTree as ET
 
 from .JRYG_shared import shared_settings
+from .JRYG_appium_server import AppiumServerLease
 from .JRYG_android_ui import AndroidClient, resolve_runtime
 from .JRYG_android_device_guard import (
     DeviceUnlockError, ensure_unlocked as _ensure_android_unlocked,
@@ -44,6 +45,7 @@ class AndroidUIBase:
         cls.android_settings = shared_settings()
         cls.clients = {}
         cls._client_ports = {}  # udid -> system_port 映射，用于崩溃恢复
+        cls._appium_server = AppiumServerLease()
         try:
             udid = cls.android_settings["device"]["udid"]
             port = cls.android_settings["device"].get("system_port", 8201)
@@ -55,6 +57,7 @@ class AndroidUIBase:
                 driver_port = cls.android_settings["driver"].get("system_port", port + 1)
                 if not runtime.shared_device and driver_port == port:
                     raise RuntimeError("双设备不能共用 Appium system_port")
+            cls._appium_server.acquire(cls.android_settings["device"])
             # 连接前检测 Android 设备熄屏并唤醒
             _ensure_android_unlocked(udid)
             cls.clients[udid] = AndroidClient.connect(cls.android_settings, udid, port, packages=packages)
@@ -68,6 +71,8 @@ class AndroidUIBase:
             cls.client = cls.clients[udid]
         except BaseException:
             cls._release_clients()
+            cls._release_appium_server()
+            mac_stop_prevent_sleep()
             raise
 
     @classmethod
@@ -83,9 +88,22 @@ class AndroidUIBase:
                 pass
 
     @classmethod
+    def _release_appium_server(cls):
+        server = getattr(cls, "_appium_server", None)
+        cls._appium_server = None
+        if server is not None:
+            try:
+                server.close()
+            except Exception as exc:
+                import logging
+                logging.getLogger("JRYG_HK_android").warning(
+                    "[Appium] 服务清理异常：%s", type(exc).__name__)
+
+    @classmethod
     def teardown_class(cls):
-        """结束时释放设备连接和 Mac 防休眠，不重试付款、取消订单或收车。"""
+        """结束时释放设备连接、本次 Appium 和 Mac 防休眠，不重试业务操作。"""
         cls._release_clients()
+        cls._release_appium_server()
         mac_stop_prevent_sleep()
 
     def _ensure_devices_awake(self):

@@ -149,29 +149,22 @@ def test_failed_order_never_prepares_second_route_or_resets_flags(result):
     subject._android_launch_setup_and_addresses.assert_called_once()
 
 
-@pytest.mark.parametrize("flow_ok, payment_ok", [(False, False), (True, False)])
-def test_stage_zero_failure_never_continues_to_new_order(flow_ok, payment_ok):
+@pytest.mark.parametrize("failure", ["遗留订单支付未确认", "遗留订单到账未确认"])
+def test_stage_zero_failure_never_continues_to_new_order(failure):
     subject = subject_for()
     subject._driver_use_ui = Mock(return_value=False)
     subject._driver_api_login = Mock()
     subject._ui_cleanup_ongoing_order = Mock(return_value="ongoing_order")
     subject._clear_waiting_order = Mock(return_value="ongoing_order")
-    subject._driver_api_grab_and_flow.return_value = flow_ok
-    subject.current_order_no = "26C4L41WECQ2"
-    subject.driver_api = Mock()
-    subject.driver_api.wait_completed.side_effect = TimeoutError("not paid")
-    subject._android_finish_residual_payment = Mock(return_value=payment_ok)
+    subject._android_finish_blocking_order = Mock(side_effect=RuntimeError(failure))
     subject._android_back_to_home = Mock()
     subject._place_order_with_expected_driver = Mock()
     with pytest.raises(RuntimeError, match="遗留订单"):
         subject.test_order_flow()
+    subject._android_finish_blocking_order.assert_called_once()
     subject._place_order_with_expected_driver.assert_not_called()
     subject._android_back_to_home.assert_not_called()
-    subject._android_finish_residual_payment.assert_not_called()
-    if flow_ok:
-        subject.driver_api.wait_completed.assert_called_once_with("26C4L41WECQ2")
-    else:
-        subject.driver_api.wait_completed.assert_not_called()
+    subject._driver_api_grab_and_flow.assert_not_called()
 
 
 def test_stage_zero_rechecks_cancelled_before_driver_operation():

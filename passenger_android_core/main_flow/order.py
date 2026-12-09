@@ -684,15 +684,39 @@ class AndroidOrderMixin(AndroidPassengerMixin, AndroidPaymentMixin, AndroidUIBas
         self._prepayment_submission_started = False
 
     def _android_handle_unfinished_order_popup(self, tag):
-        """单次打开遗留订单后重新读取终态，不假定订单仍进行中。"""
+        """明确旧单阻断时打开详情，完成旧单后才允许继续本次呼叫。"""
+        texts = self._android_get_all_texts(self.client)
+        if (getattr(self, "_prepayment_submission_started", False)
+                or not any("未完成" in text and ("訂單" in text or "订单" in text) for text in texts)):
+            raise RuntimeError("未完成订单阻断未确认或已提交预付，停止，不重新下单付款")
+        rejected_call = bool(getattr(self, "_call_submission_started", False))
+        if rejected_call:
+            if (getattr(self, "current_order_no", None) or getattr(self, "_api_bound_order_no", None)
+                    or getattr(self, "_blocking_order_recovered_for_call", False)):
+                raise RuntimeError("本次已绑定订单或已处理一次旧单阻断，禁止重复恢复或呼叫")
+            self._blocked_call_has_no_new_order = True
         LOG.info("【%s】检测到未完成订单弹窗，点击去完成", tag)
         if not self._android_click_dialog_button(
                 ["去完成", "去處理", "去处理"], tag=tag, wait_after=3):
             raise RuntimeError("未完成订单入口未确认，停止，不自动支付")
-        self._wait(lambda: not any("未完成" in text and ("訂單" in text or "订单" in text)
-                                  for text in self._android_get_all_texts(self.client)),
+        self._wait(lambda: any(keyword in text for text in self._android_get_all_texts(self.client)
+                              for keyword in (*E.ORDER_FINISHED_LABELS, "確認支付", "确认支付", "取消訂單")),
                    "未完成订单详情未加载，停止，不自动支付", timeout=10)
-        return self._clear_waiting_order(tag)
+        completed_before = set(getattr(self, "_completed_orders_before_run", set()))
+        result = self._clear_waiting_order(tag)
+        if result == "ongoing_order":
+            self._android_finish_blocking_order(tag)
+        if not set(getattr(self, "_completed_orders_before_run", set())) - completed_before:
+            raise RuntimeError("旧单详情跳转后尚无新增完成且已支付证据，停止，不重新呼叫")
+        if rejected_call:
+            if not self._is_passenger_home(self._passenger_root()):
+                raise RuntimeError("遗留订单处理后未确认首页，禁止重新呼叫")
+            self._call_submission_started = False
+            self._blocked_call_has_no_new_order = False
+            self._blocking_order_recovered_for_call = True
+            LOG.info("【%s】旧单已完成且已支付，本次呼叫因旧单被拒绝，允许重新准备新订单", tag)
+            return "blocking_order_completed"
+        return None
 
     def _android_return_terminal_home(self, reason):
         self._assert_passenger_foreground()
@@ -716,8 +740,9 @@ class AndroidOrderMixin(AndroidPassengerMixin, AndroidPaymentMixin, AndroidUIBas
         if any(keyword in text for text in texts for keyword in E.PAYMENT_UNCONFIRMED_KEYWORDS):
             raise RuntimeError(f"{tag}: 付款记录或退款结果待核对，保留现场，禁止重下单或支付")
         if any(text.strip() in E.ORDER_FINISHED_LABELS for text in texts):
-            if (getattr(self, "_call_submission_started", False)
-                    or getattr(self, "_prepayment_submission_started", False)):
+            if (getattr(self, "_prepayment_submission_started", False)
+                    or (getattr(self, "_call_submission_started", False)
+                        and not getattr(self, "_blocked_call_has_no_new_order", False))):
                 raise RuntimeError("本场景已提交订单，禁止把当前完单当作旧单清理")
             nodes = visible_nodes(self._passenger_root())
             statuses = [node for node in nodes if node.get("resource-id", "").split("/")[-1] == "tv_status_name"]
@@ -729,10 +754,13 @@ class AndroidOrderMixin(AndroidPassengerMixin, AndroidPaymentMixin, AndroidUIBas
                 raise RuntimeError("旧完单页面状态或订单号缺失、不唯一，停止，不流转或付款")
             order_no = orders.pop()
             trip = self._driver_api_login(tag).get_trip_detail(order_no)
-            if (trip.get("order_no") != order_no or trip.get("order_status") != 8
-                    or trip.get("pay_status") != 1 or type(trip.get("order_status")) is not int
+            if (not isinstance(trip, dict) or trip.get("order_no") != order_no or trip.get("order_status") != 8
+                    or trip.get("pay_status") not in (0, 1) or type(trip.get("order_status")) is not int
                     or type(trip.get("pay_status")) is not int):
-                raise RuntimeError("旧订单尚未确认完成且已支付，停止，不重放订单或付款")
+                raise RuntimeError("旧订单尚未确认完成及支付状态，停止，不重放订单或付款")
+            if trip["pay_status"] == 0:
+                LOG.info("【%s】旧订单 %s 行程已结束但未支付，进入同单支付清理，不重放司机动作", tag, order_no)
+                return "ongoing_order"
             before = set(getattr(self, "_completed_orders_before_run", set()))
             before.add(order_no)
             self._completed_orders_before_run = before
@@ -792,6 +820,87 @@ class AndroidOrderMixin(AndroidPassengerMixin, AndroidPaymentMixin, AndroidUIBas
             return self._android_handle_unfinished_order_popup(tag)
         else:
             return self._clear_waiting_order(tag)
+
+    def _android_finish_blocking_order(self, tag):
+        """完成详情中明确的遗留未支付单，到账及首页均确认后才清除旧单作用域。"""
+        if (getattr(self, "_prepayment_submission_started", False)
+                or (getattr(self, "_call_submission_started", False)
+                    and not getattr(self, "_blocked_call_has_no_new_order", False))):
+            raise RuntimeError("遗留订单清理不能覆盖本次已提交呼叫或预付，停止")
+        if self._driver_use_ui():
+            raise RuntimeError("遗留未支付订单自动清理需要已配置的司机 API 同单核验，停止")
+        try:
+            root = self._passenger_root()
+            nodes = visible_nodes(root)
+            prefix = E.PASSENGER_BUNDLE_ID + ":id/"
+            statuses = [node_text(node).strip() for node in nodes if node.get("resource-id") == prefix + "tv_status_name"]
+            labels = [node_text(node) for node in nodes if node.get("resource-id") == prefix + "tv_order_no"]
+            orders = {match for text in labels for match in re.findall(r"\b[A-Z0-9]{12}\b", text)
+                      if any(char.isdigit() for char in match) and any(char.isalpha() for char in match)}
+        except Exception as exc:
+            raise RuntimeError("遗留订单原生详情未确认，停止，不猜测订单或付款") from exc
+        if len(statuses) != 1 or statuses[0] not in E.ORDER_FINISHED_LABELS or len(labels) != 1 or len(orders) != 1:
+            raise RuntimeError("遗留订单尚未唯一确认行程结束及订单号，停止，不盲目流转或付款")
+        order_no = orders.pop()
+        if any(getattr(self, name, None) not in (None, "", order_no) for name in ("current_order_no", "_api_bound_order_no")):
+            raise RuntimeError("遗留订单与本次绑定订单冲突，停止")
+        api = self._driver_api_login(tag)
+        if api.order_no not in (None, "", order_no):
+            raise RuntimeError("遗留订单与司机绑定订单冲突，停止")
+        trip = api.get_trip_detail(order_no)
+        if (not isinstance(trip, dict) or trip.get("order_no") != order_no
+                or type(trip.get("order_status")) is not int or trip["order_status"] != 8
+                or type(trip.get("pay_status")) is not int or trip["pay_status"] not in (0, 1)):
+            raise RuntimeError("遗留订单完成或支付状态未确认，停止，不重复付款")
+        scene = self.CAR_TYPE, self.PAYMENT, self.FINAL_PAYMENT
+        channel = self.final_payment if self.final_payment in ("bankcard", "alipay") else "alipay"
+        try:
+            if trip["pay_status"] == 0:
+                if (statuses[0] not in ("打錶的士行程結束", "打表的士行程结束")
+                        or order_no in getattr(self, "_completed_orders_before_run", set())):
+                    raise RuntimeError("遗留未支付订单未确认为打表后付或与已完成记录冲突，停止")
+                if (getattr(self, "_postpaid_submission_started", False)
+                        or order_no in getattr(self, "_blocking_order_payment_attempted", set())):
+                    raise RuntimeError("遗留订单付款已经提交或结果未知，停止，不重复付款")
+                self._postpaid_bill_amount(root, order_no)
+                self.CAR_TYPE, self.PAYMENT, self.FINAL_PAYMENT = "meter", "epayment", channel
+                self.current_order_no = self._api_bound_order_no = api.order_no = order_no
+                self._android_wait_current_payment(tag)
+                attempts = set(getattr(self, "_blocking_order_payment_attempted", set()))
+                attempts.add(order_no)
+                self._blocking_order_payment_attempted = attempts
+                LOG.info("【%s】遗留订单 %s 已确认行程结束且未付，使用 %s 完成同单支付，不重放接单或账单", tag, order_no, channel)
+                if self._android_complete_payment(tag) is not True:
+                    raise RuntimeError("遗留订单渠道付款提交未确认，停止，不重复付款")
+            timeout = (self.order_settings.get("order_validation") or {}).get("completion_timeout", 90)
+            proof = api.wait_completed(order_no, timeout=timeout)
+            if (not isinstance(proof, dict) or proof.get("order_no") != order_no
+                    or type(proof.get("order_status")) is not int or proof["order_status"] != 8
+                    or type(proof.get("pay_status")) is not int or proof["pay_status"] != 1):
+                raise RuntimeError("遗留订单同单到账证据无效，停止，不重新下单")
+            if not self._is_passenger_home(self._passenger_root()):
+                self._android_return_terminal_home("遗留订单付款完成")
+            if not self._is_passenger_home(self._passenger_root()):
+                raise RuntimeError("遗留订单已付但尚未确认首页，停止，不重新下单")
+            before = set(getattr(self, "_completed_orders_before_run", set()))
+            before.add(order_no)
+            self._completed_orders_before_run = before
+            self._blocking_order_completion_evidence = [*getattr(self, "_blocking_order_completion_evidence", []), proof]
+            self.current_order_no = self._api_bound_order_no = None
+            api.order_no = ""
+            for name in ("_api_status_data", "_api_submitted_bill", "_postpaid_submission_started",
+                         "_postpaid_navigation_started", "_alipay_submission_scope", "_alipay_expected_amount",
+                         "_alipay_pay_now_submitted", "_alipay_browser_panel_dismissed", "_alipay_return_attempted",
+                         "_alipay_success_pending", "_alipay_browser_seen", "_alipay_payment_page_left",
+                         "_alipay_next_visual_probe", "_cached_assigned_driver",
+                         "_android_home_order_entry_opened"):
+                self.__dict__.pop(name, None)
+            LOG.info("【%s】遗留订单 %s 已完成且已支付并返回首页；仅记录旧单清理，不计入本次场景通过", tag, order_no)
+            return True
+        except Exception as exc:
+            raise RuntimeError("遗留订单支付或到账未确认，保留同单及提交标记，不重复付款或重新下单") from exc
+        finally:
+            self.CAR_TYPE, self.PAYMENT, self.FINAL_PAYMENT = scene
 
     def _android_wait_current_payment(self, tag):
         """共享金额等待后核验付款页订单号唯一且与司机相同，尚不表示已付款。"""

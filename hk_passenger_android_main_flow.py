@@ -16,6 +16,10 @@ def _runner_arguments(args: Sequence[str]) -> List[str]:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    if not os.environ.get("HK_ANDROID_DINGTALK_OWNER"):
+        from hk_passenger_android_scheduled import main as run_with_notification
+
+        return run_with_notification(argv)
     project = Path(__file__).resolve().parent
     python = project / ".venv/bin/python"
     if not python.is_file() or not os.access(python, os.X_OK):

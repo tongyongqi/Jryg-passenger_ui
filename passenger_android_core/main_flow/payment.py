@@ -328,9 +328,15 @@ class AndroidPaymentMixin:
         self._click_text(["打開", "打开"], exact=True, required=False)
 
     _android_alipay_result = HKAndroidPaymentMixin._android_alipay_result
+    _android_alipay_payment_page_left = HKAndroidPaymentMixin._android_alipay_payment_page_left
     _android_wait_and_click_alipay_pay_now = HKAndroidPaymentMixin._android_wait_and_click_alipay_pay_now
     _android_wait_and_close_safari_alert = HKAndroidPaymentMixin._android_wait_and_close_safari_alert
     _android_complete_alipay_payment = HKAndroidPaymentMixin._android_complete_alipay_payment
+
+    def _android_visual_alipay_pay_now(self, tag, deadline):
+        from passenger_android_core.JRYG_alipay_visual import click_bound_pay_now
+
+        return click_bound_pay_now(self, tag, deadline)
 
     def _android_alipay_bound_order(self):
         """仅接受已提交后付且乘客、调度及司机会话一致的非旧订单。"""

@@ -555,10 +555,52 @@ class AndroidPassengerMixin(AndroidLoginMixin):
         self._click_text(["確認呼叫", "确认呼叫"], exact=True)
 
     def prepare_passenger_route(self, tag="passenger", start=None, end=None, *, verify_login=False):
-        """统一启动登录后准备路线；verify_login保留兼容，所有入口均核验登录态。"""
+        """已核验会话可复用同路线估价页；其他状态仍通过登录及首页选址。"""
+        if (getattr(self, "_call_submission_started", False)
+                or getattr(self, "_prepayment_submission_started", False)
+                or getattr(self, "_postpaid_submission_started", False)
+                or getattr(self, "current_order_no", None)
+                or getattr(self, "_api_bound_order_no", None)):
+            raise RuntimeError("安卓本次已提交或绑定订单，禁止准备新路线、重下单或付款")
+        start, end = start or E.DEFAULT_START_ADDRESS, end or E.DEFAULT_END_ADDRESS
+        self._android_call_route_key = None
+        self._android_retry_estimate_quote = None
+        if getattr(self, "_android_login_driver", None) is self.client.driver:
+            result = self.login_passenger(tag, target="current")
+            if not result:
+                raise RuntimeError("安卓当前会话登录未核验，未继续设置路线")
+            page, native_root = self._login_snapshot()
+            if page == "route":
+                nodes = self._login_visible(native_root)
+                ids = {node.get("resource-id", "").split("/")[-1] for node in nodes}
+                if {"rv_car_list", "btn_call", "iv_arrow_back"}.issubset(ids):
+                    root = self._passenger_root()
+                    calls = [node for node in visible_nodes(root) if node.get("resource-id", "").endswith("/btn_call")
+                             and node.get("label") in ("確認呼叫", "确认呼叫") and node.get("enabled") == "true"]
+                    if len(calls) != 1 or any(node.tag == "XCUIElementTypeAlert" or any(
+                            text in node.get("label", "") for text in ("此城市暫無服務", "此城市暂无服务"))
+                            for node in visible_nodes(root)):
+                        raise RuntimeError("安卓当前估价页呼叫控件或服务状态未确认，未复用或提交呼叫")
+                    route = self._android_estimate_route_identity(root)
+                    limits = self.order_settings["order_validation"]
+                    booking_names = {"铜锣湾": ["銅鑼灣", "铜锣湾"],
+                                     E.BOOKING_START_ADDRESS: ["銅鑼灣(地鐵站)", "銅鑼灣地鐵站", "铜锣湾地铁站"]}
+                    start_names = limits["start_names"] if start == E.DEFAULT_START_ADDRESS else booking_names.get(start, [start])
+                    end_names = limits["end_names"] if end == E.DEFAULT_END_ADDRESS else [end]
+                    north_point = start.strip() in (*E.NORTH_POINT_STATION_NAMES, E.NORTH_POINT_SEARCH_TEXT)
+                    if route is None:
+                        raise RuntimeError("安卓当前估价页路线无法唯一核验，未复用或提交呼叫")
+                    if (self._address_matches(route[0], start_names, north_point)
+                            and self._address_matches(route[1], end_names)):
+                        confirmed_page, _ = self._login_snapshot()
+                        if confirmed_page != "route" or self._android_login_driver is not self.client.driver:
+                            raise RuntimeError("安卓估价页或登录会话已变化，未复用或提交呼叫")
+                        self._android_call_route_key = route
+                        logger.info("【%s】当前会话已核验且估价路线一致，复用路线页；车型和支付仍按本次场景重新核验", tag)
+                        return
         if not self.ensure_passenger_login(tag):
             raise RuntimeError("安卓登录未核验，未继续设置路线")
-        self._android_configure_addresses(tag, start or E.DEFAULT_START_ADDRESS, end or E.DEFAULT_END_ADDRESS)
+        self._android_configure_addresses(tag, start, end)
 
     def _android_launch_setup_and_addresses(self, tag, start, end):
         """共享订单入口委托统一路线准备，避免在订单类复制Android启动步骤。"""

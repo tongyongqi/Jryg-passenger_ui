@@ -67,7 +67,8 @@ class CompletedOrderGate:
         self.completed_orders.append({"nodeid": item.nodeid, "order_no": order_no})
 
 
-def run_batch(case_files, extra_args, *, run_case=None, report_dir=None, platform="android"):
+def run_batch(case_files, extra_args, *, run_case=None, report_dir=None, platform="android",
+              result_callback=None):
     """Android 批次门禁；完成凭据通过后等待10秒。"""
     if run_case is None:
         from .JRYG_run_case_android import run_case
@@ -156,6 +157,8 @@ def run_batch(case_files, extra_args, *, run_case=None, report_dir=None, platfor
             summary_file = batch_dir / "batch_result.json"
             summary_file.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
             print(f"[批量报告] {summary_file}", flush=True)
+            if result_callback is not None:
+                result_callback(summary_file)
         return exit_code
 
 

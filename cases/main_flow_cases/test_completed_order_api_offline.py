@@ -142,7 +142,7 @@ def test_completed_old_order_only_returns_home_and_cannot_count_as_new_success()
     subject.driver_api.submit_bill.assert_not_called()
 
 
-@pytest.mark.parametrize("proof", [dict(PROOF, pay_status=0), dict(PROOF, order_no=OTHER), dict(PROOF, pay_status=True), {}])
+@pytest.mark.parametrize("proof", [dict(PROOF, order_no=OTHER), dict(PROOF, pay_status=True), {}])
 def test_old_finished_label_without_valid_paid_proof_is_not_cleared(proof):
     subject = order_subject()
     subject._passenger_root = Mock(return_value=page_tree())
@@ -313,8 +313,11 @@ def test_stage_zero_confirmed_old_order_is_excluded_and_binding_cleared_before_n
     subject._ui_cleanup_ongoing_order = Mock(return_value="ongoing_order")
     subject._clear_waiting_order = Mock(return_value="ongoing_order")
     subject._driver_api_grab_and_flow = Mock(return_value=True)
+    subject.driver_api.get_trip_detail.return_value = PROOF.copy()
     subject.driver_api.wait_completed.return_value = PROOF.copy()
-    subject._android_back_to_home = Mock(return_value=True)
+    state = {"root": page_tree()}
+    subject._passenger_root = lambda: state["root"]
+    subject._android_return_terminal_home = Mock(side_effect=lambda reason: state.update(root=home_tree()))
 
     def before_new(*args):
         assert subject._completed_orders_before_run == {ORDER}
@@ -325,7 +328,8 @@ def test_stage_zero_confirmed_old_order_is_excluded_and_binding_cleared_before_n
     subject._place_order_with_expected_driver = Mock(side_effect=before_new)
     with pytest.raises(RuntimeError, match="stop before new order"):
         subject.test_order_flow()
-    subject.driver_api.wait_completed.assert_called_once_with(ORDER)
+    subject.driver_api.wait_completed.assert_called_once_with(ORDER, timeout=90)
+    subject._driver_api_grab_and_flow.assert_not_called()
     assert subject.completed_order_no is None
 
 

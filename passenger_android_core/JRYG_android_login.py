@@ -413,10 +413,20 @@ class AndroidLoginMixin:
         submitted = set()
         acted = set()
         entry_page = None
+        estimate_return_deadline = None
         while time.monotonic() < deadline:
             page, root = self._login_snapshot()
             if page == "payment_unconfirmed":
                 raise RuntimeError("安卓付款记录或退款结果待核对，停止登录准备，不关闭、不重新选择或支付")
+            if estimate_return_deadline is not None:
+                if time.monotonic() >= estimate_return_deadline:
+                    raise TimeoutError("安卓车型估价页单次返回10秒内未确认，未重复返回或提交呼叫")
+                if page in ("route", "unknown"):
+                    time.sleep(min(0.5, max(0, estimate_return_deadline - time.monotonic())))
+                    continue
+                if page not in ("home", "address_search"):
+                    raise RuntimeError("安卓车型估价页返回后出现非预期页面，未继续点击、呼叫或支付")
+                estimate_return_deadline = None
             if entry_page is None and page not in ("privacy", "permission_intro", "permission", "guide", "advertisement", "unknown"):
                 entry_page = page
             if page in ("phone", "code", "mine_unlogged"):
@@ -446,11 +456,16 @@ class AndroidLoginMixin:
             if page == "route" and target == "home":
                 ids = {node.get("resource-id", "").split("/")[-1] for node in self._login_visible(root)}
                 if {"rv_car_list", "btn_call", "iv_arrow_back"}.issubset(ids):
+                    if (getattr(self, "_call_submission_started", False)
+                            or getattr(self, "_prepayment_submission_started", False)):
+                        raise RuntimeError("安卓已提交呼叫或预付，禁止返回估价页重下单或支付")
                     if ("native_estimate_back",) in acted:
-                        raise RuntimeError("安卓车型估价页单次返回未确认，未重复返回或提交呼叫")
+                        raise RuntimeError("安卓车型估价页已返回一次，禁止重复返回或提交呼叫")
+                    back = self._login_native(root, self._login_find(root, ids=("iv_arrow_back",)))
                     acted.add(("native_estimate_back",))
-                    self.client.driver.back()
-                    time.sleep(0.5)
+                    estimate_return_deadline = min(deadline, time.monotonic() + 10)
+                    back.click()
+                    time.sleep(min(0.5, max(0, estimate_return_deadline - time.monotonic())))
                     continue
             if page in ("business", "route", "terminal_unpaid"):
                 raise RuntimeError("安卓当前为订单或路线页且无法安全完成登录核验，未取消、重新呼叫或支付")

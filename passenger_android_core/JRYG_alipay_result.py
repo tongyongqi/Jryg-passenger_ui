@@ -6,6 +6,8 @@ import re
 import tempfile
 import time
 
+from PIL import Image, ImageOps
+
 from .JRYG_route_ocr import recognize_map
 
 
@@ -133,8 +135,31 @@ def ocr_payment_texts(observations):
     return texts
 
 
-def read_page_result(client, native_texts, *, deadline, use_visual=True, expected_amount=None):
-    """原生→可见DOM→当前截图OCR；视觉成功须核对本次已确认的付款金额。"""
+def has_success_hint(observations):
+    """低置信正文 SUCCESS 只阻止再次付款，不能作为已成功的证据。"""
+    candidates = [dict(item, confidence=0.8) for item in observations if isinstance(item, dict)
+                  and type(item.get("confidence")) in (int, float) and 0.5 <= item["confidence"] <= 1]
+    return any(SUCCESS.fullmatch(text.strip()) for text in ocr_payment_texts(candidates))
+
+
+def has_browser_open_overlay(native_texts, observations):
+    """打开应用提示与支付结果独立，提示本身不意味着失败或成功。"""
+    prompt = list(native_texts) + ocr_payment_texts([
+        item for item in observations if isinstance(item, dict)
+        and type(item.get("y")) in (int, float) and item["y"] < 0.25])
+    return (any(isinstance(text, str) and text.strip() in ("打开", "打開") for text in prompt)
+            and any(isinstance(text, str) and any(name in text for name in ("陽光出行", "阳光出行"))
+                    for text in prompt))
+
+
+def _page_order_matches(texts, expected_order):
+    orders = set(re.findall(r"\b[A-Z0-9]{12}\b", "\n".join(texts)))
+    return not expected_order or not orders or orders == {expected_order}
+
+
+def read_page_result(client, native_texts, *, deadline, use_visual=True, expected_amount=None,
+                     expected_order=None):
+    """原生→可见DOM→截图OCR→蒙层正文增强；模糊成功只进入查询，不允许再次付款。"""
     status = payment_result(native_texts)
     if status == "failure":
         return status, "native"
@@ -158,13 +183,14 @@ def read_page_result(client, native_texts, *, deadline, use_visual=True, expecte
     if driver.current_package != package:
         return "unknown", "none"
     status = payment_result(dom_texts, require_context=True, expected_amount=expected_amount)
-    if status == "success" and expected_amount is None:
+    if status == "success" and (expected_amount is None or not _page_order_matches(dom_texts, expected_order)):
         status = "unknown"
     if status != "unknown":
         return status, "dom"
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         return "unknown", "none"
+    pending_success = False
     try:
         data_dir = BASE_DIR / "data"
         data_dir.mkdir(parents=True, exist_ok=True)
@@ -175,11 +201,47 @@ def read_page_result(client, native_texts, *, deadline, use_visual=True, expecte
             if remaining <= 0 or driver.current_package != package:
                 return "unknown", "none"
             observations = recognize_map(image, 1, timeout=min(10, remaining))
-        if time.monotonic() >= deadline or driver.current_package != package:
-            return "unknown", "none"
-        status = payment_result(ocr_payment_texts(observations), require_context=True, expected_amount=expected_amount)
-        if status == "success" and expected_amount is None:
-            status = "unknown"
-        return status, "ocr" if status != "unknown" else "none"
+            if time.monotonic() >= deadline or driver.current_package != package:
+                return "unknown", "none"
+            texts = ocr_payment_texts(observations)
+            status = payment_result(texts, require_context=True, expected_amount=expected_amount)
+            if status == "success" and (expected_amount is None or not _page_order_matches(texts, expected_order)):
+                status = "unknown"
+            if status != "unknown":
+                return status, "ocr"
+            if not has_browser_open_overlay(native_texts, observations):
+                return "unknown", "none"
+            pending_success = has_success_hint(observations) or any(
+                SUCCESS.fullmatch(text.strip()) for text in dom_texts)
+            if "ALIPAY_OCR_CONFLICT" in texts:
+                return ("pending_success", "ocr_underlay") if pending_success else ("unknown", "none")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return ("pending_success", "ocr_underlay") if pending_success else ("unknown", "none")
+            underlay = Path(directory) / "underlay.png"
+            with Image.open(image) as original:
+                width, height = original.size
+                top, bottom = int(height * 0.25), int(height * 0.9)
+                body = original.convert("RGB").crop((0, top, width, bottom))
+                ImageOps.autocontrast(body).save(underlay)
+            enhanced = recognize_map(underlay, 1, timeout=min(10, max(0.01, deadline - time.monotonic())))
+            mapped = [dict(item, y=top / height + item["y"] * (bottom - top) / height,
+                           height=item["height"] * (bottom - top) / height)
+                      for item in enhanced if isinstance(item, dict)
+                      and type(item.get("y")) in (int, float) and type(item.get("height")) in (int, float)
+                      and 0 <= item["y"] < 1 and 0 < item["height"] <= 1
+                      and item["y"] + item["height"] <= 1.01]
+            if time.monotonic() >= deadline or driver.current_package != package:
+                return ("pending_success", "ocr_underlay") if pending_success else ("unknown", "none")
+            pending_success = pending_success or has_success_hint(mapped)
+            enhanced_texts = ocr_payment_texts(mapped)
+            status = payment_result(enhanced_texts, require_context=True, expected_amount=expected_amount)
+            if status == "success" and (expected_amount is None
+                                        or payment_amount(texts + enhanced_texts) != expected_amount
+                                        or not _page_order_matches(texts + enhanced_texts, expected_order)):
+                status = "unknown"
+            if status != "unknown":
+                return status, "ocr_underlay"
+            return ("pending_success", "ocr_underlay") if pending_success else ("unknown", "none")
     except Exception:
-        return "unknown", "none"
+        return ("pending_success", "ocr_underlay") if pending_success else ("unknown", "none")

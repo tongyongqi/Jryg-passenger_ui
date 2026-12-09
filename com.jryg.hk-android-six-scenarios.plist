@@ -31,7 +31,7 @@
 
     <key>EnvironmentVariables</key>
     <dict>
-        <!-- 钉钉机器人 Webhook（替换为你的实际 Webhook URL） -->
+        <!-- 留空时从macOS钥匙串加载现有香港自动化机器人，勿在此填写明文凭据 -->
         <key>DINGTALK_WEBHOOK</key>
         <string></string>
         <!-- 钉钉加签密钥（替换为你的实际密钥，可为空） -->
@@ -45,8 +45,10 @@
         <string>/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin</string>
     </dict>
 
-    <!-- 如果错过了执行时间（电脑关机），开机后补执行 -->
+    <!-- 重载不立即运行，退出后不自动重试 -->
     <key>RunAtLoad</key>
+    <false/>
+    <key>KeepAlive</key>
     <false/>
 </dict>
 </plist>

@@ -26,7 +26,7 @@ case "${1:-}" in
         launchctl load "$PLIST_DST"
         echo "[成功] 定时任务已安装：$PLIST_NAME"
         echo "       plist: $PLIST_DST"
-        echo "       修改 plist 中的 DINGTALK_WEBHOOK 等环境变量后重新 install"
+        echo "       钉钉默认读取现有香港自动化机器人钥匙串，无需在 plist 中保存密钥"
         echo "       查看日志：tail -f ${BASE_DIR}/logs/scheduled_stdout.log"
         ;;
 
@@ -62,8 +62,8 @@ case "${1:-}" in
         echo "  run        立即执行一次六场景（带钉钉通知）"
         echo ""
         echo "钉钉配置："
-        echo "  编辑 ${PLIST_SRC} 中的 DINGTALK_WEBHOOK / DINGTALK_SECRET / DINGTALK_AT_MOBILES"
-        echo "  或在环境中设置后直接 ./hk_schedule_manager.sh run"
+        echo "  默认读取 macOS 钥匙串中的现有香港自动化机器人"
+        echo "  临时覆盖可设置 DINGTALK_WEBHOOK / DINGTALK_SECRET 后直接执行 run"
         exit 1
         ;;
 esac
