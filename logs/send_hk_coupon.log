@@ -13,3 +13,8 @@
 [2026-12-03 15:04:22] [INFO] 正在准备发送香港优惠券...
 [2026-12-03 15:04:22] [INFO] 启动 port-forward: kubectl --kubeconfig=/Users/tongyongqi/.kube/hk port-forward svc/coupon -n test 18099:80
 [2026-12-03 15:04:25] [INFO] 接口: http://localhost:18099/jryg-coupon/coupon/send_coupon | 手机: 11000034 | 券列表配置: [{'CouponID': 54, 'Num': 3}]
+[2026-12-08 11:35:15] [INFO] 正在准备发送香港优惠券...
+[2026-12-08 11:35:15] [INFO] 启动 port-forward: kubectl --kubeconfig=/Users/tongyongqi/.kube/hk port-forward svc/coupon -n test 18099:80
+[2026-12-08 11:35:18] [INFO] 接口: http://localhost:18099/jryg-coupon/coupon/send_coupon | 手机: 11000034 | 券列表配置: [{'CouponID': 54, 'Num': 3}]
+[2026-12-08 11:35:18] [INFO] 响应状态码: 200
+[2026-12-08 11:35:18] [INFO] [🎉 SUCCESS] 香港优惠券接口发放指令提交成功！系统提示: 正在发放，稍后在发放记录里查看发放状态

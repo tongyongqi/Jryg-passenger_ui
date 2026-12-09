@@ -1,0 +1,2256 @@
+# ============================================================
+# 港版乘客端及核心服务接口记录 (PassengerApi.int)
+# 来源: YApi http://yapi.sunlightmobility.hk/group/21
+# 环境: HK Test
+# 更新: 2026-12-08
+# 接口总数: 1788 个, 覆盖 14 个服务项目
+# 说明: 仅保留乘客端、派单、财务、订单及相关服务接口（已删除司机端接口）
+#       用于查询日志时按接口路径快速过滤
+
+# --- 财务 ---
+POST   /company/cashList                                            # 获取车队提现列表
+GET    /company/getCompanyBankInfo                                  # 获取车队提现账户信息
+POST   /compliance/delVoucherSummaryTask                            # 删除凭证任务
+GET    /compliance/queryVoucherConstant                             # 查询凭证管理常量
+POST   /compliance/queryVoucherDownloadTaskList                     # 查询凭证下载任务列表
+POST   /compliance/queryVoucherSummaryTaskList                      # 查询凭证任务列表
+POST   /paycenter/addAdvanceRiskRule                                # 新增垫付风控规则
+POST   /paycenter/addBookingRateConfig                              # 新增预约抽佣配置
+POST   /paycenter/addComplianceThreshold                            # 新增城市公示阈值配置
+POST   /paycenter/addFinishComplianceBaseline                       # 新增完单合规兜底配置
+POST   /paycenter/addFinishComplianceBaselineConfig                 # 新增完单合规兜底配置
+POST   /paycenter/addPaidComplianceBaseline                         # 新增支付合规兜底配置
+POST   /paycenter/addWithdrawRule                                   # 新增提现规则
+POST   /paycenter/auditRiskOrder                                    # 审核风控订单
+POST   /paycenter/balanceTransferByAdmin                            # 后台手动发起资金划拨
+POST   /paycenter/cashInvoice                                       # 提现发票列表
+POST   /paycenter/cashList                                          # 财务系统获取提现单列表
+POST   /paycenter/cashProblemInvoice                                # 问题发票详情
+POST   /paycenter/changeAdvanceRiskRuleStatus                       # 修改垫付风控规则状态
+POST   /paycenter/changeWithdrawRuleStatus                          # 启用/禁用提现规则
+POST   /paycenter/createAgentRule                                   # 创建获客渠道规则
+POST   /paycenter/createBatchUploadTask                             # 创建批量上传任务
+POST   /paycenter/delAgentRule                                      # 删除获客渠道分佣
+POST   /paycenter/delBookingRateConfig                              # 删除预约抽佣配置
+POST   /paycenter/delFinishComplianceBaselineConfig                 # 删除完单合规兜底配置
+POST   /paycenter/delPaidComplianceBaselineConfig                   # 删除支付合规兜底配置
+POST   /paycenter/delWithdrawRule                                   # 删除提现规则
+POST   /paycenter/editBookingRateConfig                             # 修改预约抽佣配置
+POST   /paycenter/exportAgentCommissionList                         # 导出获客渠道佣金列表
+POST   /paycenter/exportAgentContractList                           # 导出渠道合同列表
+POST   /paycenter/getAgentCommissionList                            # 获客渠道佣金列表
+POST   /paycenter/getAgentCommissionLog                             # 渠道佣金操作记录列表
+POST   /paycenter/getAgentContractInfo                              # 渠道合同详情
+POST   /paycenter/getAgentContractList                              # 渠道合同列表
+POST   /paycenter/getAgentContractLog                               # 渠道合同操作记录列表
+POST   /paycenter/getAgentRuleInfo                                  # 获取渠道分佣比例详情
+POST   /paycenter/getAgentRuleList                                  # 获客渠道规则列表
+GET    /paycenter/getWindowPeriodConfig                             # 查询提现窗口期配置
+POST   /paycenter/lockRiskOrder                                     # 锁定风控审核人
+POST   /paycenter/modifyAgentCommission                             # 调整渠道佣金
+POST   /paycenter/preModifyAgentCommission                          # 预调整渠道佣金并计算
+POST   /paycenter/queryAdvanceRiskRuleList                          # 垫付风控规则列表
+POST   /paycenter/queryBookingRateConfigInfo                        # 查询预约抽佣配置详情
+POST   /paycenter/queryBookingRateConfigList                        # 查询预约抽佣配置列表
+POST   /paycenter/queryBookingRateConfigRecordList                  # 查询预约抽佣配置记录列表
+POST   /paycenter/queryComplianceThresholdConfigList                # 查询城市公示阈值列表
+POST   /paycenter/queryComplianceThresholdInfo                      # 城市公示阈值配置详情
+POST   /paycenter/queryComplianceThresholdList                      # 城市公示阈值列表
+POST   /paycenter/queryComplianceThresholdLogs                      # 获取城市公示阈值操作记录
+POST   /paycenter/queryFinishComplianceBaselineConfigInfo           # 查询完单合规兜底详情
+POST   /paycenter/queryFinishComplianceBaselineInfo                 # 完单合规兜底详情
+POST   /paycenter/queryFinishComplianceBaselineList                 # 完单合规兜底列表
+POST   /paycenter/queryFinishComplianceBaselineLogs                 # 获取完单合规兜底配置操作记录
+POST   /paycenter/queryPaidComplianceBaselineInfo                   # 支付合规兜底详情
+POST   /paycenter/queryPaidComplianceBaselineList                   # 支付合规兜底列表
+POST   /paycenter/queryPaidComplianceBaselineLogs                   # 获取支付合规兜底配置操作记录
+GET    /paycenter/queryPaymentReceipt                               # 提现申请回单接口
+POST   /paycenter/saveAgentContract                                 # 更新保存渠道合同
+GET    /paycenter/syncAgentContract                                 # 同步渠道合同
+POST   /paycenter/updateAdvanceRiskRule                             # 编辑垫付风控规则
+POST   /paycenter/updateAgentRule                                   # 修改获客渠道规则
+POST   /paycenter/updateComplianceThreshold                         # 修改城市公示阈值配置
+POST   /paycenter/updateFinishComplianceBaseline                    # 修改完单合规兜底配置
+POST   /paycenter/updatePaidComplianceBaseline                      # 修改支付合规兜底配置
+POST   /paycenter/updateWithdrawRule                                # 更新提现规则
+POST   /paycenter/uploadPrivateFile                                 # 上传文件到财务私有仓库
+POST   /paycenter/vendorWithdraw                                    # 车队提现（新）
+POST   /paycenter/waitAuditOrderRiskList                            # 获取待审核风控订单列表
+POST   /paycenter/withdrawRule                                      # 查询提现规则详情
+POST   /paycenter/withdrawRuleList                                  # 查询提现规则列表
+
+
+# --- 预约派单配置 ---
+POST   /booking/speed_fee/add                                       # 预约高速费添加
+POST   /booking/speed_fee/edit                                      # 预约高速费配置修改
+POST   /booking/speed_fee/enable                                    # 预约高速费配置启用禁用
+GET    /booking/speed_fee/list                                      # 预约高速费配置列表
+POST   /config/multiplying/config_add                               # 预约调价费率配置添加
+GET    /config/multiplying/config_detail                            # 预约调价费率配置详情
+POST   /config/multiplying/config_edit                              # 预约调价费率配置修改
+POST   /config/multiplying/config_enabled                           # 预约调价费率配置启用禁用
+GET    /config/multiplying/config_list                              # 预约调价费率配置列表
+POST   /subcontract/entry_add                                       # 包干准入新增
+POST   /subcontract/entry_edit                                      # 包干准入编辑
+GET    /subcontract/entry_list                                      # 包干准入列表
+POST   /subcontract/set_enable                                      # 包干准入停用启用
+
+# ==================== coupon (126 个接口) ====================
+
+# --- client ---
+POST   /coupon/confirmOrderCouponAmount_1655784534646               # 通过订单金额，优惠券id 返回可抵扣金额（分）
+POST   /coupon/exchange                                             # 用户通过券码兑换优惠券
+POST   /coupon/list                                                 # 用户查询券列表
+POST   /coupon/listBeforeOrder                                      # 订单下单前可用优惠券列表（老的-预约）
+POST   /coupon/listForOrder                                         # 订单可用优惠券列表（老的-无流量）
+POST   /coupon/showFrame                                            # 首页浮框展示
+POST   /jryg-client-api/activity/activityCouponpackage              # 通过活动id领取优惠券包
+POST   /jryg-client-api/activity/activityEveryDay                   # 领取活动优惠券（每天）
+POST   /jryg-client-api/activity/activityOnce_1654758625171         # 领取活动优惠券（一次）
+POST   /jryg-client-api/activity/couponList                         # 通过活动id获取领取优惠券详情
+POST   /jryg-client-api/activity/openAppActivity                    # 天降红包接口
+POST   /jryg-client-api/activity/userActivityValidCoupon            # 通过活动id获取用户可用券
+POST   /jryg-coupon-api/activity/newUser                            # 新人注册
+POST   /jryg-coupon-api/activity/newUserDetail                      # 新人礼包详情（排序）
+POST   /jryg-coupon-api/alipay/coupon/callback                      # 支付宝券回调
+POST   /jryg-coupon-api/coupon/assessPrice                          # 询价获取最优券
+POST   /jryg-coupon-api/coupon/assessPriceBudget                    # 询价获取最优券-惠享
+POST   /jryg-coupon-api/coupon/checkCouponCanUse                    # 校验优惠券是否可用
+POST   /jryg-coupon-api/coupon/cornerMark                           # 首页浮标优惠详情
+POST   /jryg-coupon-api/coupon/couponLock                           # 批量锁定优惠券
+GET    /jryg-coupon-api/coupon/couponReturn                         # 单张优惠券反还
+POST   /jryg-coupon-api/coupon/couponUnLock                         # 批量解除锁定优惠券
+POST   /jryg-coupon-api/coupon/couponUsedByLocked                   # 单张锁定优惠券核销
+POST   /jryg-coupon-api/coupon/estimateCouponList                   # 询价获取最优券列表
+POST   /jryg-coupon-api/coupon/getCouponUserByCode                  # 通过code查询用户单张券
+POST   /jryg-coupon-api/coupon/newConfirmOrderCouponAmount          # 计算优惠券可抵扣金额||重新匹配最优优惠券并核销
+POST   /jryg-coupon-api/coupon/newCount                             # 新的用户优惠券数量
+POST   /jryg-coupon-api/coupon/redemptionCode                       # 获取可用优惠券兑换码
+POST   /jryg-coupon-api/coupon/tmpCouponReturn                      # 临时状态优惠券恢复
+GET    /jryg-coupon-api/coupon/updateCouponStatus                   # 优惠券核销
+POST   /jryg-coupon-api/coupon/userCount                            # 新的获取用户优惠券数量接口
+POST   /jryg-coupon-api/new/Inflation_coupon/info                   # 获取场景对应的膨胀券配置
+POST   /jryg-coupon-api/new/channel/coupon_channel                  # 渠道发券查询
+POST   /jryg-coupon-api/new/channel/send                            # 渠道发券
+POST   /jryg-coupon-api/new/coupon/checkNewCoupon                   # 查询用户是否存在可用新人礼包优惠券
+POST   /jryg-coupon-api/new/coupon/inflation                        # 场景优惠券膨胀
+POST   /jryg-coupon-api/new/coupon/inflationCheck                   # 优惠券膨胀校验是否可用
+POST   /jryg-coupon-api/new/coupon/newBulletin                      # 新人氛围提示栏
+POST   /jryg-coupon-api/new/coupon/newCouponList                    # 新人礼包弹窗
+POST   /jryg-coupon/coupon/confirmOrderCouponAmountSelect           # 通过订单金额，优惠券id 返回可抵扣金额（分）-只查询
+POST   /jryg-coupon/new/coupon/confirmOrderCouponAmountAndLock      # /new/通过订单金额，优惠券id 返回可抵扣金额（分）+ 锁定此券码
+POST   /jryg-coupon/new/coupon/confirmOrderCouponAmount_1753178476694 # 通过订单金额，优惠券id 返回可抵扣金额（分）_copy
+
+# --- coupon/admin-coupon ---
+GET    /admin/v1/coupon/agent_list                                  # 优惠券适用商家列表
+POST   /admin/v1/coupon/batch_delay_coupon                          # 批量延期优惠券
+POST   /admin/v1/coupon/batch_update_car_type                       # 批量修改车型
+GET    /admin/v1/coupon/check_coupon                                # 审核优惠券
+GET    /admin/v1/coupon/del_coupon?CouponPlanID=22736               # 作废优惠券
+GET    /admin/v1/coupon/return_coupon?CouponPlanID=22736            # 恢复优惠券
+GET    /jryg-coupon/Basic/CitySearchNames                           # 城市列表-名称搜索
+GET    /jryg-coupon/Coupon/CarCityList                              # 城市列表
+GET    /jryg-coupon/Coupon/CarTypeList                              # 车型列表
+GET    /jryg-coupon/Coupon/DelCoupon?CouponPlanID=22736             # 删除优惠券
+GET    /jryg-coupon/Coupon/ExportRecordDetail?CouponSendRecordID=1368 # 发送记录详情导出
+GET    /jryg-coupon/Coupon/RecordDetail?CouponSendRecordID=2215     # 发送记录详情
+GET    /jryg-coupon/Coupon/SendRecord?Page=1&PageSize=20            # 发送记录
+GET    /jryg-coupon/Coupon/ServerTypeList                           # 车类型列表
+POST   /jryg-coupon/Inflation_coupon/add                            # 优惠券-膨胀券配置创建
+POST   /jryg-coupon/Inflation_coupon/del                            # 优惠券-膨胀券配置删除
+GET    /jryg-coupon/Inflation_coupon/detail                         # 优惠券-膨胀券配置详情
+GET    /jryg-coupon/Inflation_coupon/list                           # 优惠券-膨胀券配置
+POST   /jryg-coupon/Inflation_coupon/update                         # 优惠券-膨胀券配置更新
+GET    /jryg-coupon/basic/conditions                                # 优惠券-通过查询枚举配置
+POST   /jryg-coupon/budget_coupon/add                               # 惠享车型优惠券配置创建
+POST   /jryg-coupon/budget_coupon/del                               # 惠享车型优惠券配置删除
+GET    /jryg-coupon/budget_coupon/detail                            # 惠享车型优惠券配置详情
+GET    /jryg-coupon/budget_coupon/list                              # 惠享车型优惠券配置列表
+POST   /jryg-coupon/budget_coupon/update                            # 惠享车型优惠券配置更新
+GET    /jryg-coupon/channel_copon/coupon_user_records               # 渠道领券记录
+POST   /jryg-coupon/coupon/append_number                            # 支付宝商家券增加库存
+GET    /jryg-coupon/coupon/coupon_info?CouponPlanID=22736           # 优惠券详情
+GET    /jryg-coupon/coupon/coupon_statistics?CouponPlanID=22825&Page=1&PageSize=20 # 优惠券统计列表
+GET    /jryg-coupon/coupon/coupon_tag/add                           # 优惠券标签创建
+GET    /jryg-coupon/coupon/coupon_tag/detail                        # 优惠券标签详情
+GET    /jryg-coupon/coupon/coupon_tag/list                          # 优惠券标签列表
+GET    /jryg-coupon/coupon/coupon_tag/update                        # 优惠券标签编辑
+POST   /jryg-coupon/coupon/delay                                    # 优惠券延期
+GET    /jryg-coupon/coupon/exportcoupon_statistics?CouponPlanID=22825&Page=1&PageSize=20_1656409199225 # 下载优惠券统计
+GET    /jryg-coupon/coupon/get_coupon_plan?CouponPlanID=22736       # 查询优惠券
+GET    /jryg-coupon/coupon/list?CouponName=嘉欣&CouponPlanID=250&StartTime=&EndTime=&Page=1&PageSize=20 # 优惠券列表
+POST   /jryg-coupon/coupon/revoke_coupon_background                 # 优惠券后台撤销
+POST   /jryg-coupon/coupon/send_coupon                              # 发送优惠券
+POST   /jryg-coupon/coupon/update_coupon_plan                       # 更新优惠券
+GET    /jryg-coupon/user_records/list?userId=2028123                # 用户优惠券列表
+
+# --- coupon/admin-coupon_package ---
+GET    /admin/v1/coupon_package/get_coupon_package_list             # 券包列表
+GET    /jryg-coupon/CouponPackage/AddCouponPackageBatch?Page=1&PageSize=20&StartDate=2022-01-01&EndDate=2022-01-30 # 新增券包提取
+GET    /jryg-coupon/CouponPackage/CheckCouponPackageCodeEnable?PackageCode=嘉欣升职&PageSize=20&StartDate=2022-01-01&EndDate=2022-01-30 # 校验券包口令
+GET    /jryg-coupon/CouponPackage/DelCouponPackage?CouponPackageID=118 # 删除券包
+GET    /jryg-coupon/CouponPackage/DoEditCouponPackage?CouponPackageID=149&Name=好呀哈哈111&StartDate=2022-01-04&EndDate=2022-02-04 # 更新券包
+GET    /jryg-coupon/CouponPackage/EditCouponPackage?CouponPackageID=116 # 编辑券包
+GET    /jryg-coupon/CouponPackage/ExamineCouponPackage?CouponPackageID=116 # 审核券包
+GET    /jryg-coupon/CouponPackage/GetCouponPackageExtractLog?Page=1&PageSize=20&StartDate=2022-01-01&EndDate=2022-01-30 # 券包提取记录
+GET    /jryg-coupon/CouponPackage/GetCouponPackageInfoByPackageID?CouponPackageID=149 # 礼包信息
+GET    /jryg-coupon/CouponPackage/ShowCouponPackage?CouponPackageID=116 # 显示券包
+POST   /jryg-coupon/coupon_package/add_coupon_package               # 新增券包
+POST   /jryg-coupon/coupon_package/delay                            # 优惠券包延期
+GET    /jryg-coupon/coupon_package/get_available_coupon_list?PageSize=10&Page=1&CouponPlanIds=,23128&CouponName=测试长度 # 券包可用优惠券
+POST   /jryg-coupon/coupon_package/zfb_append_number                # 支付宝商家券包增加库存
+POST   /jryg-coupon/coupon_package/zfb_auto_append_number           # 支付宝商家券包开启|关闭 自动扩容库存
+
+# --- coupon/admin-event ---
+POST   /admin/v1/coupon_event/add                                   # 活动创建
+POST   /admin/v1/coupon_event/del                                   # 活动下线
+GET    /admin/v1/coupon_event/detail?EventID=112                    # 活动详情
+GET    /admin/v1/coupon_event/list?Page=1&PageSize=20               # 活动列表
+POST   /admin/v1/coupon_event/online                                # 活动上线
+POST   /admin/v1/coupon_event/update                                # 活动修改
+GET    /admin/v1/coupon_send_conf/list                              # 每周发券配置列表
+POST   /admin/v1/coupon_send_conf/list_1648102680946                # 每周发券配置修改
+
+# --- dingding ---
+GET    /admin/v1/coupon/dingtalk/oa/detail                          # 钉钉oa审批详情
+POST   /jryg-coupon-api/new/dingtalk/oa                             # 钉钉oa审批回调
+
+# --- douyin ---
+POST   /jryg-coupon-api/goods/dy_order/topup                        # 抖店订单充值
+POST   /jryg-coupon-api/new/douyin/notify                           # 抖店商家券回调通知
+POST   /jryg-coupon/goods/add                                       # 卡券商品创建
+GET    /jryg-coupon/goods/detail                                    # 卡券商品详情
+POST   /jryg-coupon/goods/dy_order/cancel                           # 抖店优惠券撤销
+GET    /jryg-coupon/goods/list                                      # 卡券商品列表
+POST   /jryg-coupon/goods/update                                    # 卡券商品编辑
+
+# --- 乘客端4.10.0 ---
+POST   /jryg-coupon-api/coupon/detail                               # 优惠券详情
+POST   /jryg-coupon-api/couponPackage/checkCode                     # 验证code有效（app弹框）
+POST   /jryg-coupon-api/couponPackage/codeCouponList                # code兑换优惠券列表
+POST   /jryg-coupon-api/couponPackage/exchange                      # code兑换优惠券（新）
+
+# --- 微信商家券 ---
+POST   /jryg-coupon-api/wechat/receiveCallback                      # 领券成功回调
+POST   /jryg-passenger/api/activity/wechat_coupon                   # 判断领券成功跳转地址
+
+# --- 新媒体活动 ---
+POST   /jryg-coupon-api/activity/newMediaCouponList                 # 活动领取优惠券详情
+POST   /jryg-coupon-api/activity/newMediaToUser                     # 活动领取优惠券
+
+# --- 腾讯出行 ---
+GET    /jryg-coupon-api/tencent/go/couponList                       # 活动列表
+GET    /jryg-coupon-api/tencent/go/getStaffSendCouponDetail         # 客服发劵详情
+POST   /jryg-coupon-api/tencent/go/sendCouponByStaff                # 客服发劵
+
+
+# ==================== jryg-cashier (39 个接口) ====================
+
+# --- 交易相关 ---
+POST   /trade/v1/agentPayOrderEvent                                 # 渠道支付订单事件
+POST   /trade/v1/agentPayOrderPreCheck                              # 渠道支付订单前置检查
+POST   /trade/v1/agentRefundEvent                                   # 渠道订单退款事件
+POST   /trade/v1/computeOrderAmount                                 # 计算司乘账单
+GET    /trade/v1/repairBookingLedgerSnapshot                        # 修复预约一口价订单清分规则快照
+POST   /trade/v1/repairOrderPayStatus                               # 订单支付状态补偿
+POST   /trade/v1/repairSavePayOrder                                 # 订单补偿保存支付单
+
+# --- 公共分类 ---
+GET    /metrics                                                     # Prometheus监控指标
+GET    /ping                                                        # 健康检查
+HEAD   /ping                                                        # 健康检查(HEAD)
+GET    /verify_34c2b05ee3a561a74fa92b97eaf41a12.html                # 微信安全扫描验证文件
+
+# --- 回调通知 ---
+POST   /notify/aliPay                                               # 支付宝支付回调通知
+POST   /notify/aliRefund                                            # 支付宝退款回调通知
+POST   /notify/dyPay                                                # 抖音支付回调通知
+POST   /notify/dyRefund                                             # 抖音退款回调通知
+POST   /notify/dyTradeNotify                                        # 抖音交易通用回调通知
+POST   /notify/payScore                                             # 支付分回调通知
+POST   /notify/wxPay                                                # 微信回调通知
+POST   /notify/wxRefund                                             # 微信退款回调通知
+
+# --- 定时任务 ---
+GET    /cron/v1/checkPayScoreDoingLock                              # 定时-检查支付分卡在DOING中的单子，这些单子都已取消或者已支付，需要兜底调用微信接口取消支付分订单
+GET    /cron/v1/checkPrePaidLock                                    # 定时-检查预付单已取消卡在已支付状态未退款的记录，兜底操作退款
+
+# --- 收银支付相关 ---
+POST   /pay/v1/applyTradeRefund                                     # 交易单申请退款
+POST   /pay/v1/cancelCreditBizOrder                                 # 取消信用服务单（API）
+POST   /pay/v1/cancelCreditOrderByForce                             # 强制取消信用单
+POST   /pay/v1/closeTradeOrder                                      # 关闭交易单
+POST   /pay/v1/completeCreditBizOrder                               # 完结信用服务单（API）
+POST   /pay/v1/createCreditBizOrder                                 # 创建信用服务单（API）
+POST   /pay/v1/createTradeOrder                                     # 创建交易单
+POST   /pay/v1/getCompanyOrderRefundSum                             # 获取自营订单退款总额
+POST   /pay/v1/getPayDetail                                         # 获取订单汇总支付优惠信息
+GET    /pay/v1/getPayScoreOrder                                     # 查询支付分记录
+POST   /pay/v1/modifyCreditBizOrder                                 # 修改信用单
+POST   /pay/v1/queryPayRecord                                       # 查询支付记录详情
+POST   /pay/v1/queryVendorOrder                                     # 查第三方支付单信息
+POST   /pay/v1/queryVendorRefundOrder                               # 查第三方退款单信息
+POST   /pay/v1/saveOfflinePayRecord                                 # 保存预约用车线下支付流水记录
+POST   /pay/v1/wxPayScoreDoingLockHandle                            # 检查微信支付分卡单数据并处理
+
+
+# ==================== jryg-dispatcher (105 个接口) ====================
+# --- 后台API 【连环单eda分段】 ---
+POST   /admin/v2/preorder_eda/create                                # 创建
+GET    /admin/v2/preorder_eda/detail                                # 详情
+GET    /admin/v2/preorder_eda/list                                  # 列表
+POST   /admin/v2/preorder_eda/update                                # 修改
+
+# --- 后台API【一口价配置列表】 ---
+POST   /admin/v2/fixed_price/rule/create                            # 创建新规则
+POST   /admin/v2/fixed_price/rule/enable                            # 启用/停用
+GET    /admin/v2/fixed_price/rule/isenable                          # 查询是否启用
+GET    /admin/v2/fixed_price/rule/list                              # 列表查询
+GET    /admin/v2/fixed_price/rule/show                              # 详情
+POST   /admin/v2/fixed_price/rule/update                            # 更新
+
+# --- 后台API【发单配置列表】 ---
+POST   /admin/v1/publish/rule/create                                # 创建新规则
+GET    /admin/v1/publish/rule/enable                                # 启用/停用
+GET    /admin/v1/publish/rule/isenable                              # 查询是否启用
+POST   /admin/v1/publish/rule/list                                  # 列表查询
+GET    /admin/v1/publish/rule/show                                  # 详情
+POST   /admin/v1/publish/rule/update                                # 编辑
+
+# --- 后台API【呼吸机列表】 ---
+POST   /admin/v2/scale/create                                       # 创建
+GET    /admin/v2/scale/detail                                       # 查看
+POST   /admin/v2/scale/list                                         # 列表
+GET    /admin/v2/scale/switch                                       # 启用/禁用
+POST   /admin/v2/scale/update                                       # 修改
+
+# --- 后台API【惠享补到经济配置】 ---
+POST   /admin/v2/allowances/create                                  # 创建
+GET    /admin/v2/allowances/detail                                  # 查看
+POST   /admin/v2/allowances/list                                    # 列表
+GET    /admin/v2/allowances/switch                                  # 启用/禁用
+POST   /admin/v2/allowances/update                                  # 修改
+
+# --- 后台API【惠享补到经济配置】新 ---
+POST   /admin/v2/general-subsidy/create                             # 创建
+GET    /admin/v2/general-subsidy/detail                             # 查看
+GET    /admin/v2/general-subsidy/list                               # 列表
+POST   /admin/v2/general-subsidy/mcp-test                           # mcp测试
+POST   /admin/v2/general-subsidy/switch                             # 启用/禁用
+POST   /admin/v2/general-subsidy/update                             # 修改
+
+# --- 后台API【指派PK配置列表】 ---
+POST   /admin/v1/assign/pk/create                                   # 创建新规则
+GET    /admin/v1/assign/pk/enable                                   # 启用/停用
+GET    /admin/v1/assign/pk/isenable                                 # 查询是否启用
+POST   /admin/v1/assign/pk/list                                     # 列表查询
+GET    /admin/v1/assign/pk/show                                     # 详情
+POST   /admin/v1/assign/pk/update                                   # 编辑
+POST   /admin/v2/assign/pk/create                                   # 创建新规则_v2
+POST   /admin/v2/assign/pk/list                                     # 列表查询_v2
+GET    /admin/v2/assign/pk/show                                     # 详情_v2
+POST   /admin/v2/assign/pk/update                                   # 编辑_v2
+
+# --- 后台API【指派配置列表】 ---
+POST   /admin/v1/assign/rule/create                                 # 创建新规则
+GET    /admin/v1/assign/rule/enable                                 # 启用/停用
+GET    /admin/v1/assign/rule/isenable                               # 查询是否启用
+POST   /admin/v1/assign/rule/list                                   # 列表查询
+GET    /admin/v1/assign/rule/show                                   # 详情
+POST   /admin/v1/assign/rule/update                                 # 编辑
+POST   /admin/v2/assign/rule/create                                 # 创建新规则_v2
+POST   /admin/v2/assign/rule/list                                   # 列表查询_v2
+GET    /admin/v2/assign/rule/show                                   # 详情_v2
+POST   /admin/v2/assign/rule/update                                 # 编辑_v2
+GET    /admin/v2/mcp/test                                           # MCP测试接口
+GET    /tools/report                                                # 测试接口
+
+# --- 后台API【提效单配置】 ---
+POST   /admin/v2/raise-effect/create                                # 创建
+GET    /admin/v2/raise-effect/detail                                # 查看
+GET    /admin/v2/raise-effect/list                                  # 列表
+POST   /admin/v2/raise-effect/switch                                # 启用/禁用
+POST   /admin/v2/raise-effect/update                                # 修改
+
+# --- 后台API【渠道留置列表】 ---
+POST   /admin/v2/remain/rule/create                                 # 创建
+POST   /admin/v2/remain/rule/delete                                 # 删除
+GET    /admin/v2/remain/rule/detail                                 # 详情
+GET    /admin/v2/remain/rule/list                                   # 列表
+POST   /admin/v2/remain/rule/update                                 # 编辑
+
+# --- 后台API【联合决策列表】 ---
+POST   /admin/v2/union/create                                       # 创建
+GET    /admin/v2/union/detail                                       # 查看
+POST   /admin/v2/union/list                                         # 列表
+GET    /admin/v2/union/switch                                       # 启用/禁用
+POST   /admin/v2/union/update                                       # 修改
+
+# --- 惠享补贴模版 ---
+POST   /admin/v2/huixiang_subsidy/template/create                   # 创建
+GET    /admin/v2/huixiang_subsidy/template/detail                   # 详情
+GET    /admin/v2/huixiang_subsidy/template/list                     # 列表
+POST   /admin/v2/huixiang_subsidy/template/update                   # 修改
+
+# --- 惠享补贴配置 ---
+POST   /admin/v2/huixiang_subsidy/config/create                     # 创建
+GET    /admin/v2/huixiang_subsidy/config/detail                     # 详情
+GET    /admin/v2/huixiang_subsidy/config/list                       # 列表
+POST   /admin/v2/huixiang_subsidy/config/switch                     # 启用/禁用
+POST   /admin/v2/huixiang_subsidy/config/update                     # 修改
+
+# --- 派单中心API ---
+POST   /v1/order/cancel                                             # 派单取消
+POST   /v1/order/cancel/batch                                       # 批量派单取消
+POST   /v1/order/create                                             # 派单入口
+POST   /v1/order/create/batch                                       # 批量派单入口
+POST   /v1/order/driver/direct                                      # 定车指派
+POST   /v1/order/grab                                               # 抢单入口
+POST   /v1/order/intransit/cancel                                   # [实时,预约]在途订单取消
+POST   /v1/order/intransit/create                                   # [实时,预约]在途订单创建
+POST   /v1/order/intransit/update                                   # [预约,实时]在途订单修改
+POST   /v1/order/pool/grab                                          # 抢单入口【新】
+POST   /v1/order/query                                              # 派单信息查询
+POST   /v1/order/redispatch/create                                  # 改派入口
+POST   /v1/order/release                                            # 预派单解绑
+POST   /v1/order/releaseanddipatch                                  # 预派单解绑并派单
+POST   /v1/order/strive                                             # 渠道决策回调
+POST   /v2/order/driver/check                                       # 修改目的地接口
+
+
+# ==================== jryg-invoice (41 个接口) ====================
+
+# --- 业务api-V1 ---
+POST   /api/v1/complianceValidateTickets                            # 发票验真
+POST   /api/v1/invoice/create                                       # 开票
+POST   /api/v1/invoice/createByGroup                                # 分组开票
+POST   /api/v1/invoice/delEmail                                     # 删除发票邮箱信息(更新时间在一年前)
+POST   /api/v1/invoice/delUserInfo                                  # 删除发票用户手机号和用户信息
+GET    /api/v1/invoice/query                                        # 查询发票详情
+POST   /api/v1/invoice/red                                          # 作废发票
+POST   /api/v1/invoice/reopen                                       # 重开发票
+POST   /api/v1/ocrStandTickets                                      # OCR识别发票
+
+# --- 业务api-V2 ---
+POST   /api/v2/invoice/create                                       # 开票
+POST   /api/v2/invoice/createByGroup                                # 分组开票
+POST   /api/v2/invoice/queryOrderInvoiceInfo                        # 查询订单开票信息
+POST   /api/v2/invoice/queryOrderInvoiceInfoList                    # 查询订单开票信息列表
+POST   /api/v2/invoice/reopen                                       # 重开发票
+
+# --- 后台api-V1 ---
+POST   /admin/v1/invoice/addInvoiceCompany                          # 新增开票主体
+POST   /admin/v1/invoice/apply                                      # 申请发票
+GET    /admin/v1/invoice/delEmailRecord                             # 定时任务cron-删除发票邮箱发送记录信息(创建时间在一年前)
+POST   /admin/v1/invoice/detail                                     # 发票详情
+POST   /admin/v1/invoice/editInvoiceCompany                         # 编辑开票主体
+POST   /admin/v1/invoice/getCompanyInfo                             # 获取单条开票主体信息
+POST   /admin/v1/invoice/getCompanyList                             # 开票主体列表
+POST   /admin/v1/invoice/query                                      # 发票列表查询
+POST   /admin/v1/invoice/queryOpenInvoiceOrderList                  # 查询可开票订单列表
+POST   /admin/v1/invoice/reopen                                     # 重开发票
+POST   /admin/v1/invoice/resend                                     # 重发发票邮件
+POST   /admin/v1/invoice/update                                     # 编辑发票
+
+# --- 后台api-V2 ---
+POST   /admin/v2/invoice/apply                                      # 申请发票
+POST   /admin/v2/invoice/queryInvoiceableOrderList                  # 查询可开票订单列表
+POST   /admin/v2/invoice/reopen                                     # 重开发票
+POST   /admin/v2/invoice/update                                     # 编辑发票
+
+# --- 定时任务 ---
+GET    /admin/v1/invoice/checkOpeningInvoice                        # 检查开票中的发票并处理
+GET    /admin/v1/invoice/checkSurplusCreditLine                     # 定时查询可用授信额度并报警
+GET    /admin/v1/invoice/checkVoidingInvoice                        # 检查作废中的发票并处理
+
+# --- 自营乘客端api ---
+POST   /api/v1/invoice/queryHistoryList                             # 发票历史列表
+POST   /api/v1/invoice/queryInvoiceDetail                           # 用户发票详情
+POST   /api/v1/invoice/queryLastInvoiceInfo                         # 获取最近一条开票记录
+POST   /api/v1/invoice/queryLastValidByOrder                        # 根据订单ID查询最后一条有效的发票详情
+POST   /api/v1/invoice/queryOrderList                               # 用户已开票行程
+POST   /api/v1/invoice/reopenByOriginal                             # 发票原样重开（无新行程单）
+POST   /api/v1/invoice/resend                                       # 重发发票邮件
+POST   /api/v1/invoice/searchTax                                    # 搜索公司税号
+
+
+# ==================== jryg-passenger-api (167 个接口) ====================
+
+# --- App启动 ---
+GET    /v3/system/version-update                                    # 版本更新 [App启动]
+
+# --- V3/activity ---
+POST   /v3/activity/join                                            # 参加活动 [V3/activity]
+POST   /v3/activity/verify                                          # 活动有效性检测 [V3/activity]
+
+# --- V3/pay ---
+GET    /passengerApi/creditPay/sign                                 # 用户信用付开通 [V3/pay]
+GET    /passengerApi/creditPay/status                               # 用户信用付状态查询 [V3/pay]
+POST   /passengerApi/creditPay/unsign                               # 用户信用付关闭 [V3/pay]
+GET    /v3/order/pay/status                                         # 支付状态查询 [V3/pay]
+POST   /v3/real-order/pay                                           # 即时订单支付 [V3/pay]
+
+# --- V5 ---
+POST   /v5/lbs/parking-rec                                          # 推荐上车点 [V5,parking-rec]
+GET    /v5/user/activity/shared/info                                # 分享活动详情 [V5]
+POST   /v5/user/activity/shared/receive                             # 分享活动领券 [V5]
+POST   /v5/user/save/heathInfo                                      # 乘车人健康码验证信息保存 [V5]
+
+# --- V5/4.8.0新增接口 ---
+POST   /v5/coupon/showFrame                                         # 首页浮框展示:首页新增已有优惠信息广播栏 [V5/4.8.0新增接口]
+POST   /v5/coupon/userActivityValidCoupon                           # 根据优惠劵过期时间&数量 判断当前用户是否是新用户 Copy [V5/4.8.0新增接口]
+GET    /v5/system/config                                            # 系统配置 [V5/4.8.0新增接口]
+GET    /v5/trip/config                                              # 行程页广告配置 [V5/4.8.0新增接口]
+
+# --- im ---
+POST   /passengerApi/im/accountImport                               # IM账号导入 [im]
+GET    /passengerApi/im/hotQuestion                                 # 客服底部推荐问 [im]
+GET    /passengerApi/im/orderList                                   # 客服订单列表 [im]
+
+# --- 地图相关/首页 ---
+POST   /v3/lbs/around-driver                                        # 附近车辆 [地图相关/首页]
+
+# --- 小葵花 ---
+POST   /passengerApi/smartDriving/chooseAddress                     # 智驾地址检索 [小葵花]
+POST   /passengerApi/smartDriving/couponList                        # 获取优惠券列表 [小葵花]
+POST   /passengerApi/smartDriving/createOrder                       # 智驾用车下单 [小葵花]
+POST   /passengerApi/smartDriving/estimate                          # 智驾行程询价 [小葵花]
+POST   /passengerApi/smartDriving/estimateCouponList                # 获取优惠券列表 [小葵花]
+GET    /passengerApi/smartDriving/fence                             # 智驾城市围栏获取 [小葵花,parking-rec]
+GET    /passengerApi/smartDriving/info                              # 获取城市智驾信息 [小葵花]
+POST   /passengerApi/smartDriving/openCarDoor                       # 订单车辆开门 [小葵花]
+POST   /passengerApi/smartDriving/openCarStatus                     # 订单车辆开门状态查询 [小葵花]
+POST   /passengerApi/smartDriving/parkingRec                        # 智驾推荐上车点 [小葵花,parking-rec]
+GET    /passengerApi/smartDriving/ruleCheck                         # 智驾运营规则校验 [小葵花,parking-rec]
+POST   /passengerApi/smartDriving/startDriving                      # 智驾订单开始行程 [小葵花]
+
+# --- 新项目：passenger-api ---
+POST   /passengerApi/action                                         # app启动签到 [新项目：passenger-api]
+POST   /passengerApi/activity/channel                               # 渠道活动接入 [新项目：passenger-api]
+GET    /passengerApi/activity/channel/config                        # 渠道活动配置 [新项目：passenger-api]
+POST   /passengerApi/activity/channel/received                      # 渠道活动领取 [新项目：passenger-api]
+GET    /passengerApi/activity/channel/status                        # 渠道活动领取状态 [新项目：passenger-api]
+GET    /passengerApi/ad/site                                        # 获取活动广告位 [新项目：passenger-api]
+GET    /passengerApi/ads/list                                       # 根据坐标点获取广告列表 [新项目：passenger-api]
+POST   /passengerApi/alarm/notice                                   # 一键报警通知 [新项目：passenger-api]
+GET    /passengerApi/applet/link                                    # 获取小程序 link 码 [新项目：passenger-api]
+GET    /passengerApi/applet/scheme                                  # 获取小程序 scheme 码 [新项目：passenger-api]
+GET    /passengerApi/channel/activity                               # 获取渠道活动 [新项目：passenger-api]
+POST   /passengerApi/channel/activity/received                      # 渠道活动领取 [新项目：passenger-api]
+GET    /passengerApi/coupon/calendar                                # 优惠券日历 [新项目：passenger-api]
+GET    /passengerApi/coupon/count                                   # 用户券数量--服务下线 [新项目：passenger-api]
+GET    /passengerApi/coupon/list                                    # 个人中心优惠券列表 [新项目：passenger-api]
+GET    /passengerApi/douyin/payDiscount                             # 抖音支付优惠 [新项目：passenger-api]
+GET    /passengerApi/home/promptBar                                 # 首页氛围提示 [新项目：passenger-api]
+POST   /passengerApi/location/delChooseAddress                      # 上下车地址删除 [新项目：passenger-api]
+POST   /passengerApi/order-price/chargeRule                         # 获取计费规则--需要下单 [新项目：passenger-api]
+POST   /passengerApi/order/del                                      # 订单删除--服务下线 [新项目：passenger-api]
+POST   /passengerApi/order/modifyWaypoint                           # 修改途经点确认 [新项目：passenger-api]
+POST   /passengerApi/order/preModifyWaypoint                        # 预修改途经点 [新项目：passenger-api]
+POST   /passengerApi/order/realOrderPreCancel                       # 即时订单预取消 [新项目：passenger-api]
+GET    /passengerApi/order/reassignmentOrder                        # 订单改派 [新项目：passenger-api]
+GET    /passengerApi/payMode/list                                   # 支付方式列表 [新项目：passenger-api]
+POST   /passengerApi/payPriority/modify                             # 支付方式优先级设置 [新项目：passenger-api]
+POST   /passengerApi/privacyAgreement/agree                         # 隐私协议同意 [新项目：passenger-api]
+GET    /passengerApi/privacyAgreement/check                         # 隐私协议检查 [新项目：passenger-api]
+POST   /passengerApi/share/alarm                                    # 110分享报警 [新项目：passenger-api]
+POST   /passengerApi/stream/shadow/points                           # 幻影坐标 [新项目：passenger-api]
+GET    /passengerApi/system/getDevConfig                            # 获取开发配置 [新项目：passenger-api]
+POST   /passengerApi/user/getLiveActivityId                         # 获取实时活动Id [新项目：passenger-api]
+GET    /passengerApi/widget/coupon                                  # 小组件优惠券信息 [新项目：passenger-api]
+GET    /passengerApi/widget/home                                    # 小组件首页 [新项目：passenger-api]
+POST   /passengerApi/workOrder/itemRetrieval                        # 物品遗失-物品找回工单提交 [新项目：passenger-api]
+POST   /passengerApi/workOrder/workOrderInfo                        # 物品遗失-订单信息 [新项目：passenger-api]
+POST   /v3/order-price/assessDetailByEstimateID                     # 预估费用详情 [新项目：passenger-api]
+
+# --- 新项目：passenger-api/4.10.0 ---
+POST   /passengerApi/coupon/detail                                  # 优惠卷详情 [新项目：passenger-api/4.10.0]
+POST   /passengerApi/coupon/gift/list                               # 礼包兑换劵列表 [新项目：passenger-api/4.10.0]
+POST   /passengerApi/coupon/gift/popup                              # 礼包兑换窗口是否显示 [新项目：passenger-api/4.10.0]
+POST   /passengerApi/coupon/gift/receive                            # 礼包兑换领取 [新项目：passenger-api/4.10.0]
+POST   /passengerApi/marketing/open/screen                          # 开屏资源广告 [新项目：passenger-api/4.10.0]
+POST   /passengerApi/marketing/personal                             # 个人中心广告 [新项目：passenger-api/4.10.0]
+
+# --- 新项目：passenger-api/4.11.0 ---
+GET    /passengerApi/user/download/pdf                              # 用户信息PDF下载 [新项目：passenger-api/4.11.0]
+GET    /passengerApi/user/download/pdf/sign                         # PDF下载获取Sign [新项目：passenger-api/4.11.0]
+
+# --- 新项目：passenger-api/4.15 ---
+POST   /passengerApi/user/urge/msg                                  # 司乘沟通 [新项目：passenger-api/4.15]
+
+# --- 新项目：passenger-api/4.15/追加车型 ---
+POST   /passengerApi/order/append/car                               # 追加车型  [新项目：passenger-api/4.15/追加车型]
+GET    /passengerApi/order/assess                                   # 追加车型订单询价 [新项目：passenger-api/4.15/追加车型]
+
+# --- 新项目：passenger-api/4.9.0/修改目的地 ---
+POST   /passengerApi/order/checkModifyDest                          # 修改目的地次数检查 [新项目：passenger-api/4.9.0/修改目的地]
+POST   /passengerApi/order/modifyDest                               # 修改目的地 [新项目：passenger-api/4.9.0/修改目的地]
+
+# --- 新项目：passenger-api/4.9.0/实时计价 ---
+POST   /passengerApi/order/real/price                               # 实时计价 [新项目：passenger-api/4.9.0/实时计价]
+
+# --- 新项目：passenger-api/发票 ---
+POST   /passengerApi/invoice/completedInvoiceList                   # 发票历史列表 [新项目：passenger-api/发票]
+POST   /passengerApi/invoice/completedTripInvoiceList               # 已开票行程列表 [新项目：passenger-api/发票]
+POST   /passengerApi/invoice/createInvoice                          # 开票 [新项目：passenger-api/发票]
+POST   /passengerApi/invoice/invoiceDetail                          # 发票详情 [新项目：passenger-api/发票]
+POST   /passengerApi/invoice/invoiceRecord                          # 获取最近开票记录 [新项目：passenger-api/发票]
+POST   /passengerApi/invoice/notCompletedTripInvoiceList            # 未开票行程列表 [新项目：passenger-api/发票]
+POST   /passengerApi/invoice/resendEmail                            # 发票重新发送邮件 [新项目：passenger-api/发票]
+POST   /passengerApi/invoice/searchTax                              # 搜索公司税号 [新项目：passenger-api/发票]
+# --- 新项目：passenger-api/小程序订阅消息模板id列表 ---
+GET    /passengerApi/applet/msgId                                   # 小程序授权模板消息id [新项目：passenger-api/小程序订阅消息模板id列表]
+GET    /passengerApi/wx/applet/msgId                                # 小程序授权模板消息id [新项目：passenger-api/小程序订阅消息模板id列表]
+
+# --- 新项目：passenger-api/微信公众号活动 ---
+GET    /passengerApi/wx/coupon/issue                                # 微信商户券发放 [新项目：passenger-api/微信公众号活动]
+GET    /passengerApi/wx/js/config                                   # 微信jsconfig [新项目：passenger-api/微信公众号活动]
+GET    /passengerApi/wx/oauth                                       # 微信授权 [新项目：passenger-api/微信公众号活动]
+
+# --- 新项目：passenger-api/活动 ---
+GET    /passengerApi/activity/douyin/config                         # 乘客端抖音直播间获取 [新项目：passenger-api/活动]
+GET    /passengerApi/activity/wx/work/chat_config                   # 微信客服配置信息 [新项目：passenger-api/活动]
+GET    /passengerApi/activity/wxqrcode                              # 获取活动社群群二维码 [新项目：passenger-api/活动]
+
+# --- 新项目：passenger-api/活动/app_push活动 ---
+POST   /v5/user/activity/appPush                                    # app_push活动领券 [新项目：passenger-api/活动/app_push活动]
+POST   /v5/user/activity/appPushCoupons                             # app_push活动参与领券详情列表 [新项目：passenger-api/活动/app_push活动]
+POST   /v5/user/activity/appPushInfo                                # app_push活动详情 [新项目：passenger-api/活动/app_push活动]
+
+# --- 新项目：passenger-api/活动/拉新活动 ---
+GET    /passengerApi/activity/laxin                                 # 小程序授权模板消息id [新项目：passenger-api/活动/拉新活动]
+
+# --- 新项目：passenger-api/活动/活动图片 ---
+GET    /passengerApi/activity/channel_img                           # 活动图片 [新项目：passenger-api/活动/活动图片]
+
+# --- 新项目：passenger-api/活动/活动领券 ---
+POST   /passengerApi/activity/norm                                  # 活动领券 [新项目：passenger-api/活动/活动领券]
+POST   /passengerApi/activity/normDetail                            # 活动领券页面展示详情 [新项目：passenger-api/活动/活动领券]
+
+# --- 新项目：passenger-api/活动/社群抽奖 ---
+POST   /v5/user/activity/draw                                       # 参与抽奖 [新项目：passenger-api/活动/社群抽奖]
+POST   /v5/user/activity/draw/info                                  # 抽奖基本信息 [新项目：passenger-api/活动/社群抽奖]
+POST   /v5/user/activity/draw/myList                                # 我的抽奖记录 [新项目：passenger-api/活动/社群抽奖]
+POST   /v5/user/activity/draw/recommend                             # 抽奖-获取邀请次数 [新项目：passenger-api/活动/社群抽奖]
+POST   /v5/user/activity/draw/recommendList                         # 抽奖-我的邀请记录 [新项目：passenger-api/活动/社群抽奖]
+POST   /v5/user/activity/draw/userList                              # 抽奖用户成功列表 [新项目：passenger-api/活动/社群抽奖]
+
+# --- 新项目：passenger-api/活动/社群秒杀 ---
+POST   /passengerApi/coupon/wechat/tmpCouponReturn                  # 微信商家券临时状态恢复可用 [新项目：passenger-api/活动/社群秒杀]
+POST   /passengerApi/user/wechat/wxUpdate                           # 更新用户微信昵称-头像 [新项目：passenger-api/活动/社群秒杀]
+POST   /v5/user/activity/secKill                                    # 秒杀抢券 [新项目：passenger-api/活动/社群秒杀]
+POST   /v5/user/activity/secKillList                                # 秒杀列表 [新项目：passenger-api/活动/社群秒杀]
+POST   /v5/user/activity/secKillStatus                              # 获取秒杀活动信息 [新项目：passenger-api/活动/社群秒杀]
+POST   /v5/user/activity/secKillUserList                            # 秒杀成功用户列表 [新项目：passenger-api/活动/社群秒杀]
+POST   /v5/user/activity/secKillUserReport                          # 秒杀成功用户报表 [新项目：passenger-api/活动/社群秒杀]
+
+# --- 新项目：passenger-api/活动/社群领券 ---
+POST   /v5/user/activity/activityCouponPackage                      # 添加优惠劵 [新项目：passenger-api/活动/社群领券]
+POST   /v5/user/activity/activityOnce                               # 社群领劵-领取一次活动 [新项目：passenger-api/活动/社群领券]
+POST   /v5/user/activity/couponList                                 # 获取优惠劵列表 [新项目：passenger-api/活动/社群领券]
+POST   /v5/user/activity/isNewUser                                  # 判断新老用户 [新项目：passenger-api/活动/社群领券]
+
+# --- 新项目：passenger-api/活动/领券活动 ---
+GET    /passengerApi/activity/newMediaList                          # 新媒体活动领取优详情 [新项目：passenger-api/活动/领券活动]
+POST   /passengerApi/activity/newMediaTake                          # 新媒体活动领取优惠券 [新项目：passenger-api/活动/领券活动]
+
+# --- 新项目：passenger-api/登陆 ---
+POST   /passengerApi/cast/signIn                                    # token授权登录 [新项目：passenger-api/登陆]
+POST   /passengerApi/oauth/register                                 # 统一授权注册登录 [新项目：passenger-api/登陆]
+POST   /passengerApi/oauth/signIn                                   # 统一授权登录 [新项目：passenger-api/登陆]
+GET    /passengerApi/oauth/userInfo                                 # 获取授权用户信息 [新项目：passenger-api/登陆]
+POST   /v3/user/refresh-token                                       # 用户刷新 Token [新项目：passenger-api/登陆]
+
+# --- 新项目：passenger-api/航天5院 ---
+POST   /passengerApi/real-order/agentOrderPay                       # 渠道订单支付扣款 [新项目：passenger-api/航天5院]
+POST   /passengerApi/real-order/queryAgentPayType                   # 渠道订单支付方式获取 [新项目：passenger-api/航天5院]
+
+# --- 用户相关 ---
+POST   /v3/user/forget-password                                     # 修改密码（忘记密码） [用户相关]
+GET    /v3/user/get-info                                            # 获取用户信息 [用户相关]
+GET    /v3/user/signout                                             # 退出登录 [用户相关]
+POST   /v3/user/update-info                                         # 更新用户信息（性别） [用户相关]
+POST   /v3/user/update-mobile                                       # 更改手机号 [用户相关]
+
+# --- 登录注册 ---
+POST   /passengerApi/idaas/fetchAccessToken                         # 阿里云idaas一键登录获取授权Token [登录注册]
+POST   /passengerApi/idaas/quickSignIn                              # 阿里云idaas一键快捷登录 [登录注册]
+GET    /passengerApi/signin/mobileCheck                             # 手机号登录检查 [登录注册]
+POST   /passengerApi/signin/passwordCheck                           # 手机号登录密码检查 [登录注册]
+POST   /passengerApi/signin/passwordReset                           # 忘记密码-重置密码 [登录注册]
+POST   /v3/user/mobile-bind-wx                                      # 校验手机号是否绑定微信 [登录注册]
+POST   /v3/user/send-verify-code                                    # 发送验证码 [登录注册]
+POST   /v3/user/signin-by-code                                      # 登录by验证码 [登录注册]
+POST   /v3/user/verify-code                                         # 校验验证码有效性 [登录注册]
+POST   /v3/user/wx-init-login                                       # 登录（by微信） [登录注册]
+POST   /v3/user/wx-register-login                                   # 微信用户注册登录 [登录注册]
+
+# --- 香港app接口 ---
+POST   /passenger/order/create                                      # 下单 [order]
+POST   /passenger/order/estimate                                    # 询价 [order]
+
+# --- 鲸域-ifram ---
+POST   /passengerApi/wxWorkAi/transferChat                          # 企微-鲸域会话人工介入 [鲸域-ifram]
+POST   /passengerApi/wxWorkAi/transferChatEnd                       # 企微-鲸域会话结束 [鲸域-ifram]
+POST   /passengerApi/wxWorkAi/transferChatList                      # 企微-鲸域会话列表 [鲸域-ifram]
+
+# --- 默认 ---
+GET    /passengerApi/order/prePickupRoute                           # 连环单预派单接驾路线
+POST   /passengerApi/realOrder/estimateByLine                       # 即时预估信息获取【路线询价】
+POST   /passengerApi/realOrder/estimateByTrip                       # 即时预估信息获取【行程询价】
+POST   /passengerApi/realOrder/estimateLines                        # 即时线路获取
+POST   /passengerApi/user/urge/msgLoop                              # 司乘沟通轮询
+GET    /v3/common/get-country-code-list                             # 获取国家区号（废弃） [登录注册/已废弃（v3.50.0）]
+POST   /v3/order/detail                                             # 订单费用-需要下单
+POST   /v3/user/signin                                              # 乘客端密码登录 [登录注册/已废弃（v3.50.0）]
+POST   /v3/user/signup                                              # 注册新用户（废弃） [登录注册/已废弃（v3.50.0）]
+POST   /v3/user/wx-sigin                                            # 登录（关联微信-废弃） [登录注册/已废弃（v3.50.0）]
+
+
+# ==================== jryg-paycenter (372 个接口) ====================
+
+# --- 乘客端 ---
+POST   /passenger/v1/applySendTripReceiptToEmail                    # 申请发订单行程单
+
+# --- 交易 ---
+POST   /admin/v1/conversionTransactionID                            # 根据第三方流水转换为我司订单号 工单用
+POST   /trade/v1/bookingOrderPayNotify                              # 预约订单支付通知
+POST   /trade/v1/createCompensationOrder                            # 补款
+POST   /trade/v1/createDeductOrder                                  # 扣款
+POST   /trade/v1/createPayOrder                                     # 创建支付订单
+POST   /trade/v1/createRefundOrder                                  # 退款
+POST   /trade/v1/fine                                               # 罚款
+POST   /trade/v1/getOrderAgentPayInfo                               # 获取订单渠道侧交易信息
+POST   /trade/v1/getOrderSubsidyInfo                                # 获取订单(即时/后付费)补贴信息
+POST   /trade/v1/getPayOrderInfo                                    # 取支付单信息
+POST   /trade/v1/queryPayOrderDetail                                # 获取支付单明细
+POST   /trade/v1/realChangeAmount                                   # 即时订单改价
+POST   /trade/v1/realOrderPayNotify                                 # 即时/后付费支付通知(备用，主要走MQ)
+
+# --- 公共接口 ---
+POST   /account/v1/balance                                          # 账户余额信息
+GET    /account/v1/bankList                                         # 银行列表
+POST   /account/v1/info                                             # 账户余额信息
+POST   /account/v1/orderIncomes                                     # 用户订单收支列表
+GET    /admin/v1/getSafeFee                                         # 获取安全保障费
+GET    /ledger/v1/getSafeFee                                        # 获取安全保障费
+# --- 垫付白名单 ---
+POST   /admin/v1/addAdvanceWhiteTask                                # 垫付白名单管理-新增垫付白名单导入任务
+POST   /admin/v1/auditAdvanceWhiteTask                              # 垫付白名单管理-垫付白名单任务审核
+POST   /admin/v1/changeWhiteRuleCreditAndPeriod                     # 垫付白名单管理-修改白名单规则周期和额度
+POST   /admin/v1/delAdvanceWhiteRule                                # 垫付白名单管理-删除垫付白名单规则
+POST   /admin/v1/exportAdvanceOrderByRule                           # 垫付白名单管理-导出白名单规则垫付单列表
+POST   /admin/v1/exportAdvanceWhiteRule                             # 垫付白名单管理-导出垫付白名单规则列表
+POST   /admin/v1/queryAdvanceOrderByRule                            # 垫付白名单管理-查询垫付白名单规则垫付单列表
+POST   /admin/v1/queryAdvanceWhiteRule                              # 垫付白名单管理-查询垫付白名单规则列表
+POST   /admin/v1/setWhiteRuleDisabled                               # 垫付白名单管理-白名单规则置为无效
+POST   /admin/v1/setWhiteRuleDisabledByTask                         # 垫付白名单管理-根据任务设置白名单规则为无效
+
+# --- 定时任务 ---
+GET    /cron/v1/autoComputeAgentCommission                          # 定时-自动计算渠道佣金
+GET    /cron/v1/autoConfirmAdvanceTask                              # 定时-自动确认垫付任务
+GET    /cron/v1/autoCreateAdvanceTask                               # 自动创建垫付任务
+GET    /cron/v1/autoFilterAdvanceTask                               # 定时-自动统计垫付任务
+GET    /cron/v1/batchGetAgentPayInfo                                # 批量查询缺少渠道支付流水的订单并通知补偿拉取
+GET    /cron/v1/batchMarkUnpaidRiskOrderList                        # 定时任务垫付红绿灯获取前N天订单,默认前一天
+GET    /cron/v1/checkAgreementApplying                              # 【支付宝扣租】检查申请中的扣租协议
+GET    /cron/v1/checkAgreementConfirm                               # 【支付宝扣租】检查待确认的扣租协议
+GET    /cron/v1/checkAgreementIsExpire                              # 【支付宝扣租】检查扣租协议是否已超期
+GET    /cron/v1/checkBalanceTransfer                                # 定时-月底检查专户是否有余额，有的话并且本月租金没有扣全 自动发起划拨
+GET    /cron/v1/checkEcpPayRefundList                               # 每日凌晨检查薪福通退汇信息并处理
+GET    /cron/v1/checkFailRetransfer                                 # 【支付宝扣租】检查失败的资金划拨重新发起划拨
+GET    /cron/v1/checkLabourIncome                                   # 检查前一天的劳务公司收入
+GET    /cron/v1/checkPayChannelBalance                              # 劳务公司支付渠道余额检查预警
+GET    /cron/v1/checkPayChannelBillEnd                              # 检查大数据对账是否结束
+GET    /cron/v1/checkPaymentInProgress                              # 检查支付中的提现单并回更状态
+GET    /cron/v1/checkPayscoreDoingLock                              # 检查支付分卡在DOING状态的记录
+GET    /cron/v1/checkPlanIsExpire                                   # 【支付宝扣租】检查扣租计划周期是否已超期
+GET    /cron/v1/checkPrePaidLock                                    # 检查预付单已取消未退款的订单
+GET    /cron/v1/checkTodayFailPaymentReject                         # 检查当天再次付款失败的提现单并驳回
+GET    /cron/v1/checkTransferInProgress                             # 【支付宝扣租】检查处于处理中的资金划拨调用接口查询并确认结果
+GET    /cron/v1/checkWaitEffectAdvanceWhiteRule                     # 检查待生效的垫付白名单规则并处理
+GET    /cron/v1/checkYesterdayFailPaymentRepay                      # 检查昨日打款失败的提现单并重新打款
+GET    /cron/v1/companyVendorAdjust                                 # 公海车队资金归集
+GET    /cron/v1/dealPlanInPeriod                                    # 【支付宝扣租】开始处理执行当月的扣租计划
+GET    /cron/v1/downloadAliPayBill                                  # 下载支付宝对账单文件
+GET    /cron/v1/downloadSumPayBill                                  # 下载统统付对账单文件
+GET    /cron/v1/downloadUmbPayBill                                  # 下载中投对账单文件
+GET    /cron/v1/downloadUmfPayBill                                  # 下载联动对账单文件
+GET    /cron/v1/rentFreezePlanScan                                  # 租金冻结计划扫描
+GET    /cron/v1/runBill                                             # 周期出账单
+GET    /cron/v1/runFinanceBilling                                   # 财务跑账
+GET    /cron/v1/runFinanceRecon                                     # 财务基础对账
+GET    /cron/v1/sendCollectionSms                                   # 向乘客发催收短信
+GET    /cron/v1/updateAccountPublicBalance                          # 更新公户余额
+GET    /cron/v1/waitRiskOrderPushWorkOrder                          # 定时任务扫描待审核垫付风控订单推送工单系统创建工单
+
+# --- 履约系统 ---
+POST   /admin/v1/addAgreement                                       # 新增扣租协议
+POST   /admin/v1/agreementCancel                                    # 扣租协议解除
+POST   /admin/v1/applyFsupvTask                                     # 重新提交扣租协议创建管控任务
+POST   /admin/v1/applyUnfreezeRentByPlanNO                          # 解冻（某个冻结计划摘要上操作）
+POST   /admin/v1/buildFreezePlan                                    # 生成冻结计划
+POST   /admin/v1/confirmFreezePlan                                  # 确认冻结计划
+POST   /admin/v1/exportFreezePlanList                               # 导出冻结计划列表
+POST   /admin/v1/exportFreezeSummaryList                            # 导出冻结计划摘要列表
+POST   /admin/v1/exportRentAccountDetailList                        # 扣租计划入账划转明细列表导出
+POST   /admin/v1/exportRentAgreementList                            # 导出扣租协议列表
+POST   /admin/v1/exportRentPlanList                                 # 扣租计划列表导出
+POST   /admin/v1/exportUnfreezeRecordList                           # 导出解冻记录列表
+POST   /admin/v1/freezePlanList                                     # 冻结计划列表
+POST   /admin/v1/freezeSummaryList                                  # 冻结计划摘要列表
+POST   /admin/v1/preComputeAgreement                                # 扣租协议前置检查计算
+POST   /admin/v1/queryRentAccountDetailList                         # 扣租计划入账划转明细列表
+POST   /admin/v1/queryRentAgreementInfo                             # 扣租协议详情
+POST   /admin/v1/queryRentAgreementList                             # 扣租协议列表
+POST   /admin/v1/queryRentAgreementVendorList                       # 扣租协议车队列表
+POST   /admin/v1/queryRentPlanList                                  # 扣租计划列表
+POST   /admin/v1/unfreezeRecordList                                 # 解冻记录列表
+POST   /admin/v1/updateAgreement                                    # 修改扣租协议
+
+# --- 工单相关 ---
+POST   /admin/v1/computeIncomeByRefund                              # 工单退款算费接口
+POST   /admin/v1/computeIncomeByRefundV3                            # 工单算费-部分退算费接口V3
+
+# --- 差异化结算 ---
+POST   /admin/v1/addWithdrawRule                                    # 添加提现规则
+POST   /admin/v1/changeWithdrawRuleStatus                           # 改变提现规则状态
+POST   /admin/v1/createBatchUploadTask                              # 创建批量上传任务
+POST   /admin/v1/delWithdrawRule                                    # 删除提现规则
+GET    /admin/v1/downloadWithdrawRosterTpl                          # 获取提现名单模板地址
+GET    /admin/v1/getWindowPeriodConfig                              # 获取窗口期配置
+POST   /admin/v1/updateWithdrawRule                                 # 更新提现规则
+POST   /admin/v1/withdrawRule                                       # 提现规则详情
+POST   /admin/v1/withdrawRuleList                                   # 查询提现规则列表
+
+# --- 微信支付宝支付等（已废弃） ---
+POST   /v1/pay/create_refund_order                                  # 创建微信/支付宝退款单
+POST   /v1/pay/create_trade_order                                   # 创建微信/支付宝交易订单
+POST   /v1/pay/query_trade_order                                    # 支付宝和微信支付查单
+POST   /v1/payscore/cancel-service-order                            # 取消支付分订单
+POST   /v1/payscore/complete-service-order                          # 完结支付分订单
+POST   /v1/payscore/create-service-order                            # 创建支付分订单
+POST   /v1/payscore/create-service-order_1662696514401              # 创建支付分订单_copy
+POST   /v1/payscore/create-service-order_1662696514434              # 创建支付分订单_copy
+GET    /v1/payscore/get-service-order                               # 查询支付分订单
+POST   /v1/payscore/modify-order                                    # 支付分订单改价
+POST   /v1/payscore/remove-auth                                     # 解除微信支付方授权
+GET    /v1/payscore/service-state                                   # 查询用户支付分授权状态
+POST   /v1/payscore/sync-order                                      # 同步支付分订单信息
+
+# --- 扶摇-车队系统 ---
+POST   /admin/v1/cashInvoice                                        # 提现发票列表
+POST   /admin/v1/cashProblemInvoice                                 # 提现问题发票详情
+GET    /admin/v1/getCompanyAccountInfo                              # 获取车队账户和余额信息
+GET    /admin/v1/getCompanyBankInfo                                 # 车队提现展示(扶摇)
+POST   /admin/v1/vendorWithdraw                                     # 车队提现（新流程 上传发票并提现）
+POST   /admin/v1/withdrawList                                       # 账户提现列表(单独某个账户使用，对外)
+
+# --- 抽佣配置管理 ---
+POST   /admin/v1/addRateConfig                                      # 平台抽佣配置-新增抽佣配置
+POST   /admin/v1/batchChangeRate                                    # 批量调整分佣比例配置
+POST   /admin/v1/changeRuleStatus                                   # 修改渠道分佣比例状态 启用或者关闭
+POST   /admin/v1/createAgentRule                                    # 创建渠道分佣比例
+POST   /admin/v1/delAgentRule                                       # 删除渠道分佣比例
+POST   /admin/v1/editRateConfig                                     # 平台抽佣配置-编辑抽佣配置
+POST   /admin/v1/exportAgentCommissionList                          # 导出渠道佣金列表
+POST   /admin/v1/exportAgentContractList                            # 导出渠道合同列表
+POST   /admin/v1/exportRateConfigList                               # 平台抽佣配置-导出抽佣配置列表
+POST   /admin/v1/getAgentCommissionList                             # 获取渠道佣金列表
+POST   /admin/v1/getAgentCommissionLog                              # 渠道佣金调整记录列表
+POST   /admin/v1/getAgentContractInfo                               # 渠道合同详情
+POST   /admin/v1/getAgentContractList                               # 渠道合同列表
+POST   /admin/v1/getAgentContractLog                                # 渠道合同操作列表
+POST   /admin/v1/getAgentRuleInfo                                   # 获取渠道分佣比例详情
+POST   /admin/v1/getAgentRuleList                                   # 获取渠道分佣比例列表
+POST   /admin/v1/modifyAgentCommission                              # 渠道佣金调整
+POST   /admin/v1/preModifyAgentCommission                           # 渠道佣金预调整并计算
+POST   /admin/v1/queryConfigRecordList                              # 平台抽佣配置-配置记录列表查询
+POST   /admin/v1/queryRateConfig                                    # 平台抽佣配置-查询抽佣配置信息
+POST   /admin/v1/queryRateConfigList                                # 平台抽佣配置-查询抽佣配置列表
+POST   /admin/v1/saveAgentContract                                  # 渠道合同修改并保存
+POST   /admin/v1/searchRateConfig                                   # 批量调整前查询分佣比例配置列表
+GET    /admin/v1/syncAgentContract                                  # 同步渠道合同
+POST   /admin/v1/updateAgentRule                                    # 修改渠道分佣比例
+
+# --- 权益 ---
+
+# --- 清分-即时/预约 ---
+POST   /account/v1/getDriverAdvanceIncomeByOrder                    # GetDriverAdvanceIncomeByOrder
+POST   /ledger/v1/batchPreIncomeByReal                              # 即时单批量预估算费
+POST   /ledger/v1/completeIncome                                    # 订单完单算收入并生成抽佣快照
+POST   /ledger/v1/computeRealIncomeByCapPrice                       # 计算即时一口价订单抽佣-已废弃
+GET    /ledger/v1/computeRecommendIncome                            # 计算推荐人收入
+POST   /ledger/v1/createLedgerSnapshot                              # 订单保存渠道分佣比例快照
+POST   /ledger/v1/getOrderCommissionInfo                            # 获取订单抽佣信息-已废弃
+POST   /ledger/v1/getOrderComplianceShowRate                        # 获取订单公示比例&城市开关
+POST   /ledger/v1/preDriverIncome                                   # 即时/后付费订单预估算抽佣
+POST   /ledger/v1/preOrderIncome                                    # 订单预估收入
+POST   /ledger/v1/progressIncome                                    # 订单行程中算收入
+POST   /ledger/v1/queryRealOrderCommissionRate                      # 即时/后付费订单行程中算抽佣-已废弃
+POST   /ledger/v1/realOrderIncomeByFixedPrice                       # 实时计算特惠一口价即时单收入-已废弃
+POST   /ledger/v1/realOrderIncomeByOrders                           # 即时单使用计费类型批量预估算费
+POST   /ledger/v1/realOrderPreIncomeByOrders                        # 批量计算即时订单预估收入(即时订单池)
+POST   /ledger/v1/realTimeOrderIncome                               # 获取订单实时算费收入(即时单/预约后付费订单)
+POST   /ledger/v1/updateRealIncomeByCapPrice                        # 更新即时一口价订单抽佣-已废弃
+
+# --- 清分-比价算费 ---
+POST   /ledger/v1/preIncomeByCompare                                # 渠道比价后预估订单收入
+POST   /ledger/v1/queryCommissionRateByCompare                      # 渠道比价后获取订单的比例
+POST   /ledger/v1/realIncomeByCompare                               # 渠道比价后实时计算即时单收入
+
+# --- 清分-预约 ---
+POST   /ledger/v1/bookingOrderIncome                                # 获取预约一口价订单收入
+POST   /ledger/v1/bookingOrderRate                                  # 多车队获取预约单(一口价/后付费)分佣比例
+POST   /ledger/v1/bookingOrderRateByAgent                           # 多车型多渠道获取预约单分佣比例
+POST   /ledger/v1/bookingOrderRateByCarType                         # 根据多个车型获取预约单分佣比例
+POST   /ledger/v1/bookingOrderRateIncome                            # 多车队获取预约单(一口价/后付费)分佣比例及收入
+POST   /ledger/v1/createBookingLedgerSnapshot                       # 预约订单保存渠道分佣比例快照
+
+# --- 第三方支付数据流转 ---
+POST   /notify/aliMsgCallBack                                       # 支付宝配置应用网关订阅支付宝回调的消息
+POST   /trade/v1/addPayScoreLockRecord                              # 新增卡单记录
+POST   /trade/v1/bookingOrderCompleteNotify                         # 预约一口价订单服务完成通知(备用，主要走MQ)
+POST   /trade/v1/createAgentTradeOrderPay                           # 创建渠道子订单号支付明细
+POST   /trade/v1/createOrderPayRecord                               # 创建订单支付记录
+POST   /trade/v1/createOrderRefundRecord                            # 创建订单退款记录
+POST   /trade/v1/createRechargeOrder                                # 创建充值单
+POST   /trade/v1/getOrderPayRecordList                              # 查询支付记录列表
+POST   /trade/v1/getOrderRefundRecordList                           # 查询退款记录列表
+POST   /trade/v1/notifyRechargeComplete                             # 充值完成回调通知
+POST   /trade/v1/queryPayScoreLockRecord                            # 获取卡单记录
+POST   /trade/v1/savePayOrder                                       # 支付单保存并判断是否推预清分消息
+POST   /trade/v1/savePayOrderNotify                                 # 保存支付单通知(备用，主要走MQ)
+POST   /trade/v1/updateOrderPayRecord                               # 更新支付记录
+POST   /trade/v1/updateOrderRefundRecord                            # 更新退款记录
+POST   /trade/v1/updatePayScoreLockRecord                           # 更新卡单记录
+
+# --- 财务后台 ---
+POST   /admin/v1//createTransRecord                                 # 创建资金划拨
+GET    /admin/v1/accountTypes                                       # 获取账户类型
+POST   /admin/v1/addAdjustOrder                                     # 创建调账
+POST   /admin/v1/addBankCode                                        # 增加银行简码
+POST   /admin/v1/addBankType                                        # 增加银行
+POST   /admin/v1/addBookingRateConfig                               # 新增预约抽佣配置
+POST   /admin/v1/addComplianceThreshold                             # 新增城市公示阈值配置
+POST   /admin/v1/addFinishComplianceBaselineConfig                  # 新增完单合规兜底配置
+POST   /admin/v1/addIPKConfig                                       # 新增IPK配置
+POST   /admin/v1/addPaidComplianceBaselineConfig                    # 新增支付合规兜底配置
+POST   /admin/v1/addSubject                                         # 增加科目
+POST   /admin/v1/addSubjectType                                     # 增加科目类型
+POST   /admin/v1/adjustBillStatus                                   # 调账审核
+POST   /admin/v1/agreementCancelByForce                             # 强制解绑
+POST   /admin/v1/auditAdjustOrder                                   # 审核调账
+POST   /admin/v1/auditCashOrder                                     # 提现审核【*】
+POST   /admin/v1/balanceTransferByAdmin                             # 后台发起手动划拨管控余额
+GET    /admin/v1/bankList                                           # 获取银行列表
+POST   /admin/v1/batchAddAdjustOrder                                # 批量调账
+POST   /admin/v1/batchAuditAdjust                                   # 批量审核调账
+POST   /admin/v1/batchChangeIPK                                     # 批量调整IPK配置
+GET    /admin/v1/batchMarkUnpaidRiskOrderList                       # 定时任务垫付红绿灯获取前N天订单,默认前一天
+POST   /admin/v1/beforePayReport                                    # 提现打款前统计
+GET    /admin/v1/beforePayReport                                    # 提现打款前统计
+POST   /admin/v1/channelBillRemark                                  # 支付对账添加备注接口
+POST   /admin/v1/checkPayChannelBillEnd                             # 检查渠道对账是否结束
+POST   /admin/v1/clearUserBankCardExtra                             # 清除用户银行卡信息中的部分敏感信息
+POST   /admin/v1/createTransRecord                                  # 后台资金划拨
+POST   /admin/v1/creatrAdjustOrder                                  # 创建调账
+POST   /admin/v1/delBatchAuditAdjust                                # 删除批量审核调账单
+POST   /admin/v1/delBookingRateConfig                               # 删除预约抽佣配置
+POST   /admin/v1/delFinishComplianceBaselineConfig                  # 删除完单合规兜底配置
+POST   /admin/v1/delPaidComplianceBaselineConfig                    # 删除支付合规兜底配置
+POST   /admin/v1/delUploadTask                                      # 垫付白名单管理-删除上传任务
+POST   /admin/v1/editBookingRateConfig                              # 修改预约抽佣配置
+POST   /admin/v1/exportAccount                                      # 导出账户明细
+POST   /admin/v1/exportAccountDetail                                # 导出账户流水
+POST   /admin/v1/exportAdjustOrder                                  # 导出调账列表
+POST   /admin/v1/exportCashList                                     # 导出提现记录
+POST   /admin/v1/exportIPKConfigList                                # 导出IPK配置列表
+POST   /admin/v1/exportLedgerAggregateList                          # 导出清分明细列表
+POST   /admin/v1/exportOrderRiskList                                # 垫付管理-导出风控订单列表
+POST   /admin/v1/exportTasks                                        # 导出任务列表
+POST   /admin/v1/exportTransList                                    # 后台导出资金划拨列表
+POST   /admin/v1/freezeCash                                         # 冻结提现账户
+GET    /admin/v1/getCarTypeList                                     # 获取车型列表
+POST   /admin/v1/getFsupvBalance                                    # 获取管控账户余额
+POST   /admin/v1/getIPKConfigModifyLogList                          # 查询IPK配置调整日志列表
+POST   /admin/v1/getOrderPayAndRefundAmount                         # 获取订单实付和退款金额 工单用
+POST   /admin/v1/getOrderPayInfo                                    # 订单详情-获取订单支付信息
+POST   /admin/v1/getOrderSubsidyInfo                                # 获取订单(即时/后付费)补贴信息
+POST   /admin/v1/getOrderTurnover                                   # 获取订单结算流水
+POST   /admin/v1/getPayDetail                                       # 【订单】获取订单汇总支付优惠信息
+GET    /admin/v1/getPolicyToken                                     # GetPolicyToken
+POST   /admin/v1/internalRecharge                                   # 后台内部户充值
+GET    /admin/v1/labourList                                         # 获取劳务公司列表
+POST   /admin/v1/orderIncomes                                       # 用户订单收支列表
+POST   /admin/v1/payChannelBillList                                 # 支付对账列表接口
+POST   /admin/v1/payChannelBillList_1668149502468                   # 支付对账列表接口_copy
+GET    /admin/v1/payChannelList                                     # 支付对账管理-支付渠道列表
+POST   /admin/v1/payMoneyToUsers                                    # 批量付款
+POST   /admin/v1/payOffline                                         # 提现线下支付
+POST   /admin/v1/paymentQuery                                       # 支付对账管理-查单
+POST   /admin/v1/paymentRefundByAdmin                               # 支付对账管理列表-提现单退汇，状态回更
+POST   /admin/v1/queryAccountDetails                                # 获取账户流水
+POST   /admin/v1/queryAccounts                                      # 获取账户明细
+POST   /admin/v1/queryAdjustOrders                                  # 获取调账列表
+GET    /admin/v1/queryAlipayBalance                                 # 查看支付宝账户余额
+POST   /admin/v1/queryBookingRateConfigInfo                         # 预约抽佣配置详情
+POST   /admin/v1/queryBookingRateConfigList                         # 预约抽佣配置列表
+POST   /admin/v1/queryBookingRateConfigRecordList                   # 预约抽佣配置操作日志列表
+POST   /admin/v1/queryCashList                                      # 获取提现列表
+POST   /admin/v1/queryComplianceThresholdConfigInfo                 # 城市公示阈值配置详情
+POST   /admin/v1/queryComplianceThresholdConfigList                 # 城市公示阈值配置列表
+POST   /admin/v1/queryComplianceThresholdConfigLogs                 # 城市公示阈值配置操作记录
+POST   /admin/v1/queryFinishComplianceBaselineConfigInfo            # 城市完单合规兜底配置详情
+POST   /admin/v1/queryFinishComplianceBaselineConfigList            # 完单合规兜底配置列表
+POST   /admin/v1/queryFinishComplianceBaselineConfigLogs            # 完单合规兜底配置操作记录
+POST   /admin/v1/queryIPKConfigList                                 # IPK配置列表
+POST   /admin/v1/queryLedgerAggregateList                           # 获取清分明细列表
+GET    /admin/v1/queryLedgerStats                                   # 获取清分监控数据
+POST   /admin/v1/queryMultiTypeOrders                               # 查扣款单、罚款单、补款单等各种订单信息
+POST   /admin/v1/queryPaidComplianceBaselineConfigInfo              # 支付合规兜底配置详情
+POST   /admin/v1/queryPaidComplianceBaselineConfigList              # 支付合规兜底配置列表
+POST   /admin/v1/queryPaidComplianceBaselineConfigLogs              # 支付合规兜底配置操作记录
+GET    /admin/v1/queryPayChannelBalance                             # 查询支付渠道账户余额
+GET    /admin/v1/queryPaymentReceipt                                # 提现申请回单接口
+GET    /admin/v1/querySuccessVendorInfo                             # 扣租协议-获取签约成功的车队信息
+POST   /admin/v1/queryTransList                                     # 后台资金划拨列表
+POST   /admin/v1/statsLabourCompany                                 # 平台统计 - 劳务公司各项数据汇总
+GET    /admin/v1/statsVendorWithdraw                                # 平台统计 - 车队提现数据汇总
+GET    /admin/v1/tradeTypes                                         # 获取操作类型
+POST   /admin/v1/unfreezeCash                                       # 解冻提现账户
+POST   /admin/v1/untieAlipay                                        # 后台解绑支付宝
+POST   /admin/v1/updateAccountCash                                  # 更新账户可提现
+POST   /admin/v1/updateComplianceThreshold                          # 修改城市公示阈值配置
+POST   /admin/v1/updateFinishComplianceBaselineConfig               # 修改完单合规兜底配置
+POST   /admin/v1/updateIPKConfig                                    # 修改IPK配置
+POST   /admin/v1/updatePaidComplianceBaselineConfig                 # 修改支付合规兜底配置
+POST   /admin/v1/uploadTasks                                        # 批量调账列表
+POST   /ai/v1/pushAdvanceRiskLabels                                 # 推送垫付风控打标结果
+POST   /trade/v1/queryAgentOrderAmountByOrders                      # 多订单获取渠道订单金额
+
+# --- 财务垫付相关 ---
+POST   /admin/v1/abandonRiskTask                                    # 垫付管理-放弃风控任务接口
+POST   /admin/v1/addAdvanceAutoRule                                 # 新增垫付自动化规则
+POST   /admin/v1/addAdvanceRiskRule                                 # 新增垫付风控规则
+POST   /admin/v1/addAdvanceRiskTask                                 # 垫付管理-新增风控垫付任务
+POST   /admin/v1/advanceRiskTaskInfo                                # 垫付管理-垫付/风控任务详情
+POST   /admin/v1/auditRiskOrder                                     # 风控工作台-待客服核实的风控订单列表-审核风控订单
+POST   /admin/v1/batchCheckOrderIsRisk                              # 垫付管理-批量检查订单是否风控
+POST   /admin/v1/cancelAdvanceTask                                  # 财务系统-垫付风控任务-取消垫付
+POST   /admin/v1/changeAdvanceRiskRuleStatus                        # 变更垫付风控规则状态
+POST   /admin/v1/confirmAdvanceTask                                 # 垫付管理-确认垫付任务
+POST   /admin/v1/confirmRiskTask                                    # 垫付管理-确认风控任务
+POST   /admin/v1/dealAdvanceRisk                                    # 人工干预手动触发处理单个垫付任务
+POST   /admin/v1/deleteAdvanceRiskTask                              # 垫付管理-删除风控任务
+POST   /admin/v1/exportAdvanceRiskTask                              # 垫付管理-风控/垫付任务列表
+POST   /admin/v1/exportOrderRisk                                    # 导出风控订单列表
+POST   /admin/v1/getAdvanceRiskTaskStats                            # 垫付管理-风控/垫付任务列表
+POST   /admin/v1/getOrderRiskInfo                                   # 垫付管理-获取订单风控详情
+POST   /admin/v1/lockRiskOrder                                      # 风控工作台-待客服核实的风控订单列表-锁定审核人
+POST   /admin/v1/queryAdvanceRiskRuleList                           # 垫付风控规则列表
+POST   /admin/v1/queryAdvanceRiskTask                               # 垫付管理-风控/垫付任务列表
+POST   /admin/v1/queryOptEventLog                                   # 垫付管理-获取操作日志列表
+POST   /admin/v1/queryOrderRiskList                                 # 垫付管理-获取风控订单列表
+POST   /admin/v1/removeRiskAndAdvance                               # 垫付管理-解除风控并垫付
+POST   /admin/v1/setRiskLevel                                       # 垫付管理-设置风控等级
+POST   /admin/v1/updateAdvanceAutoRule                              # 修改垫付自动化规则
+POST   /admin/v1/updateAdvanceRiskRule                              # 编辑垫付风控规则
+POST   /admin/v1/updateRiskExcel                                    # 垫付管理-更新风控任务文件地址并处理
+POST   /admin/v1/waitAuditOrderRiskList                             # 风控工作台-获取待客服核实的风控订单列表
+POST   /trade/v1/batchCheckOrderIsRisk                              # 行程列表行程详情-批量检查订单是否风控
+
+# --- 账户费控 ---
+POST   /admin/v1/addRiskGroup                                       # 后台添加费控账户
+POST   /admin/v1/changeRiskGroupStatus                              # 后台修改费控账户状态
+POST   /admin/v1/recharge                                           # 费控账户充值
+POST   /admin/v1/riskGroupInfo                                      # 后台费控账户详情
+POST   /admin/v1/riskGroupList                                      # 后台费控账户列表
+POST   /admin/v1/updateRiskGroup                                    # 后台修改费控账户
+POST   /risk/v1/penaltyAmount                                       # 费控扣罚
+POST   /risk/v1/rewardAmount                                        # 费控奖励
+POST   /risk/v1/rushReward                                          # 奖励冲正
+
+
+# ==================== jryg-resource (459 个接口) ====================
+
+# --- NPS问卷调研 ---
+POST   /v1/survey/answer/submit                                     # 提交问卷调研
+POST   /v1/survey/push/city                                         # 问卷调研推送-城市维度
+POST   /v1/survey/push/excel                                        # 问卷调研推送-excel
+POST   /v1/survey/task/copy                                         # 调研任务复制
+POST   /v1/survey/task/create                                       # 创建问卷调研
+GET    /v1/survey/task/detail                                       # 调研任务详情
+POST   /v1/survey/task/enabled                                      # 调研任务停用/启用
+GET    /v1/survey/task/list                                         # 问卷列表
+POST   /v1/survey/task/update                                       # 调研任务更新
+GET    /v1/survey/trigger_scene/enum                                # 调研时机枚举值
+
+# --- dcms ---
+POST   /dcms/v1/driver/batch/unbind                                 # 批量人车解绑
+GET    /dcms/v1/driver/electron/edit_info                           # 电子驾照审核详情
+GET    /dcms/v1/driver/electron/info                                # 电子驾照详情
+POST   /dcms/v1/label/config/base_disable                           # 标签关闭
+POST   /dcms/v1/label/config/base_enable                            # 标签开启
+GET    /dcms/v1/label/config/base_info                              # 标签详情
+GET    /dcms/v1/label/config/base_list                              # 标签列表搜索
+POST   /dcms/v1/label/config/base_save                              # 新增/修改标签定义
+GET    /dcms/v1/label/config/payload                                # 标签枚举
+GET    /dcms/v1/label/operate/base_select_search                    # 批量标签下拉列表
+GET    /dcms/v1/privilege/authors                                   # 操作人列表
+POST   /dcms/v1/privilege/batch_bind                                # 批量绑定
+GET    /dcms/v1/privilege/task/list                                 # 权益发放列表
+GET    /dcms/v1/train/config_detail                                 # 培训配置详情
+
+# --- dcms-人脸识别 ---
+GET    /dcms/v1/face/channel/get                                    # 渠道配置查询
+GET    /dcms/v1/face/channel/list                                   # 渠道配置列表
+POST   /dcms/v1/face/channel/save                                   # 渠道配置编辑
+GET    /dcms/v1/face/config/detail                                  # 识别规则配置详情
+GET    /dcms/v1/face/config/list                                    # 识别规则配置列表
+POST   /dcms/v1/face/config/save                                    # 识别规则配置编辑（添加/修改）
+GET    /dcms/v1/face/record/detail                                  # 人脸识别受理工单详情
+GET    /dcms/v1/face/record/list                                    # 人脸识别受理工单列表
+POST   /dcms/v1/face/record/result                                  # 人脸识别受理工单审核提交
+GET    /dcms/v1/face/source/detail                                  # 历史人脸识别详情
+GET    /dcms/v1/face/source/list                                    # 历史人脸识别列表
+
+# --- driver_api ---
+GET    /v1/driver_client/receive_config/info                        # 接单设置信息
+POST   /v1/driver_client/receive_config/set                         # 接单设置
+GET    /v1/register/get/config                                      # 获取注册配置信息
+
+# --- passport(临时) ---
+GET    /v1/passport/app_version/info                                # 查询版本
+POST   /v1/passport/app_version/update                              # 更新版本
+
+# --- third_part ---
+GET    /resource/v1/third_part/operate/contractor/city_config       # 包干运营-城市配置 [包干一期]
+POST   /v1/compliance/push_car                                      # 车辆打推送交委标识
+POST   /v1/compliance/verify_car                                    # 车辆打三方验真标识
+POST   /v1/drivers/findPassportWithCode                             # 未登录状态通过验证码找回账号
+GET    /v1/thirdPart/company/account                                # 获取车队结算信息
+POST   /v1/thirdPart/driver/UpdateCarInfo                           # 运力系统和网约车系统接口对接更新车辆信息
+POST   /v1/thirdPart/driver/isPush                                  # 运力系统和网约车系统接口对接推送交委
+GET    /v1/third_part/city_config/by_city                           # 通过城市获取指定配置是否开启接口
+GET    /v1/third_part/oss/sign                                      # 资料oss签名
+
+# --- 乘客端 ---
+GET    /v1/passenger/health/code/info                               # 乘客健康码信息查询 - 校验健康码
+POST   /v1/passenger/health/code/save                               # 乘客健康码信息保存/编辑 - 校验健康码
+
+# --- 人脸识别白名单 ---
+GET    /script/v1/console/driver/face_white_set_create              # 人脸白名单库初始化
+GET    /task/v1/personnel/background_investigation/excel_import     # 人脸白名单批量导入
+
+# --- 任务管理(二期) ---
+GET    /v1/tasks/applyIdChangeRecord/get/:id                        # 找回账号记录详情
+GET    /v1/tasks/change_car_info                                    # 换车记录分页查询
+GET    /v1/tasks/change_info                                        # 申请信息变更记录分页数据
+GET    /v1/tasks/change_info/:id                                    # 信息变更详情接口
+
+# --- 保单活动报名 ---
+POST   /resource/v1/disposal/activity/black_import                  # 活动黑名单批量添加移除
+GET    /v1/activity/attend/entry                                    # 培训活动入口获取
+POST   /v1/activity/attend/inspect                                  # 活动报名验证接口
+POST   /v1/activity/contractor/driver_prefer                        # 活动保单偏好
+POST   /v1/activity/contractor/driver_save                          # 活动保单报名
+POST   /v1/activity/contractor/offline                              # 活动保单退出
+GET    /v1/disposal/activity/black_list                             # 活动黑名单列表
+POST   /v1/driver_client/operate/contractor/pre_offline             # 保单退出预处理
+POST   /v1/driver_client/operate/contractor/pre_preference          # 保单偏好变更预处理
+# --- 偏好围栏配置 ---
+GET    /v1/driver/city_pick_switch                                  # 查询城市偏好围栏开关
+
+# --- 公共接口 ---
+GET    /dcms/v1/driver/log/enum                                     # 操作日志类型接口
+GET    /dcms/v1/driver/log/list                                     # 操作日志列表
+GET    /v1/batch/tasks                                              # 批量操作记录
+GET    /v1/dictionary/list                                          # 字典
+GET    /v1/get_baidu_token                                          # 获取百度token
+GET    /v1/list_car                                                 # 搜索车辆【弃用】
+GET    /v1/unbind_record                                            # 人车解绑历史（二期修改）
+
+# --- 公司信息 ---
+GET    /v1/company/info/id                                          # 公司信息通过ID
+
+# --- 其他 ---
+GET    /v1/driver_client/operate/analog_order/start                 # 模拟接单学习-动作完成
+
+# --- 出行系统三期 ---
+POST   /v1/thirdTransport/car/info_export                           # 合规车辆信息导出
+GET    /v1/thirdTransport/cityRule/info                             # 区域权限接口
+# --- 协议签署 ---
+POST   /agreement/v1/base/signature                                 # 协议签署提交
+POST   /agreement/v1/base/signature_status                          # 协议签署查询
+# --- 合规认证配置 ---
+GET    /dcms/v1/compliance_config/alarm_detail                      # 合规预警配置详情
+POST   /dcms/v1/compliance_config/alarm_edit                        # 合规验真预警配置编辑保存接口
+GET    /dcms/v1/compliance_config/detail                            # 合规认证配置详情
+POST   /dcms/v1/compliance_config/edit                              # 合规配置编辑保存接口
+POST   /dcms/v1/compliance_config/enable                            # 合规配置开启关闭接口
+GET    /dcms/v1/compliance_config/list                              # 合规认证配置列表接口
+POST   /dcms/v1/compliance_config/task_exec                         # 手动指定城市触发批量验真
+GET    /dcms/v1/netCert/verify_list                                 # 三方验真列表接口
+
+# --- 城市高级车型认证 ---
+POST   /dcms/v1/city_level_auth/add                                 # 新增高级车型
+POST   /dcms/v1/city_level_auth/edit                                # 高级车型编辑
+GET    /dcms/v1/city_level_auth/list                                # 高级车型列表
+POST   /dcms/v1/city_level_auth/status                              # 高级车型状态
+GET    /resource/dcms/v1/city_level_auth/list                       # 城市详情
+
+# --- 大数据专用 ---
+
+# --- 审核分离 ---
+GET    /dcms/v1/ai/detail                                           # AI审核详情接口
+GET    /dcms/v1/ai/list                                             # AI审核工作台列表接口
+GET    /dcms/v1/changeCar/list                                      # 换车审核-列表
+GET    /dcms/v1/changeCar/quality_detail                            # 换车质检详情
+GET    /dcms/v1/changeCar/statistics                                # 换车审核-统计信息
+POST   /dcms/v1/netCert/audit                                       # 合规资料审核
+GET    /dcms/v1/netCert/auto_list                                   # 合规资料审核列表-ai
+GET    /dcms/v1/netCert/detail                                      # 合规资料详情
+GET    /dcms/v1/netCert/edit_detail                                 # 合规资料审核详情
+GET    /dcms/v1/netCert/list                                        # 合规资料审核列表
+POST   /dcms/v1/quality/audit                                       # 质检审核提交接口
+GET    /dcms/v1/quality/detail                                      # 质检审核详情接口
+POST   /dcms/v1/quality/inspect                                     # 换车质检审核提交接口
+GET    /dcms/v1/quality/inspect                                     # 换车质检
+GET    /dcms/v1/quality/list                                        # 质检审核工作台列表接口
+POST   /dcms/v1/recruit/audit                                       # 招募审核接口
+GET    /dcms/v1/recruit/detail                                      # 招募审核详情接口
+GET    /dcms/v1/recruit/list                                        # 招募审核工作台列表接口
+POST   /dcms/v1/rules/outCar/add                                    # 出车规则-新增
+GET    /dcms/v1/rules/outCar/detail                                 # 出车规则-详情
+POST   /dcms/v1/rules/outCar/enable                                 # 出车规则-启用状态
+GET    /dcms/v1/rules/outCar/list                                   # 出车规则-列表
+POST   /dcms/v1/rules/outCar/update                                 # 出车规则-编辑
+GET    /resource/dcms/v1/ai/statistics                              # AI审核统计
+GET    /resource/dcms/v1/netCert/ai_statistics                      # 合规审核统计_ai
+GET    /resource/dcms/v1/netCert/statistics                         # 合规审核统计
+GET    /resource/dcms/v1/quality/reason_list                        # 不通过列表
+GET    /resource/dcms/v1/quality/statistics                         # 质检审核统计
+GET    /resource/dcms/v1/recruit/statistics                         # 招募审核统计
+POST   /v1/cars/updateForChangeCar                                  # 换车编辑
+GET    /v1/changeCar/detail                                         # 换车审核-详情
+POST   /v1/changeCar/do                                             # 换车审核-审批
+POST   /v1/netCert/edit                                             # 合规资料编辑
+POST   /v1/recruit/edit                                             # 招募资料编辑功能
+GET    /v1/snap_detail                                              # 获取快照信息详情
+
+# --- 小程序注册 ---
+POST   /v1/driver_center/car/change                                 # 添加换车
+GET    /v1/driver_center/car/detail                                 # 车辆详情
+GET    /v1/register/detail                                          # 获取详情接口
+POST   /v1/register/driver/join                                     # 立即加入
+POST   /v1/register/ocr/pre_save                                    # ocr识别预处理
+POST   /v1/register/ocr/save                                        # ocr识别接口
+POST   /v1/register/save/all                                        # 注册提交全部信息
+POST   /v1/register/save/personal                                   # 保存人信息
+
+# --- 小马智行 ---
+GET    /resource/pony_pilot/v1/driver_car/info                      # 查询信息
+POST   /resource/pony_pilot/v1/driver_car/register                  # 注册
+
+# --- 工单 ---
+GET    /workorder/api/getById                                       # 工单详情 (请参考admin项目)
+GET    /workorder/api/getById_bak                                   # 工单详情(弃用)
+GET    /workorder/api/list?WorkID=129                               # 工单列表  (请参考admin项目)
+
+# --- 数据看板 ---
+GET    /v1/dashboard/company/overview                               # 工作台
+GET    /v1/dashboard/company/overview/daily                         # 详情
+GET    /v1/dashboard/company/overview/daily/download                # 详情下载
+GET    /v1/dashboard/company/overview_1576226058968                 # 工作台_copy
+
+# --- 派单 ---
+POST   /v1/driver/transport_capacity/outcar                         # 出车运力圈选
+POST   /v1/workorder/driver/exright                                 # 派单降权
+POST   /v1/workorder/driver/re_exright                              # 派单复权
+POST   /v2/third_part/dispatcher/city/config                        # 城市配置 [包干一期]
+
+# --- 疫情管理 ---
+POST   /dcms/v1/driver/electron/audit                               # 电子驾照审核
+GET    /dcms/v1/driver/electron/list                                # DCMS-电子驾照列表搜索
+POST   /dcms/v1/driver/extra/audit                                  # 补充资料审核
+GET    /dcms/v1/driver/extra/list                                   # DCMS-资料补充列表搜索
+PATCH  /v1/driver_epidemic/driver_nucleic/edit                      # DCMS-核酸检测编辑
+GET    /v1/driver_epidemic/driver_nucleic/list                      # DCMS-核酸检测列表&搜索
+GET    /v1/driver_epidemic/driver_vaccine/detail                    # DCMS-疫苗接种记录详情
+PATCH  /v1/driver_epidemic/driver_vaccine/edit                      # DCMS-疫苗接种审核
+GET    /v1/driver_epidemic/driver_vaccine/list                      # DCMS-疫苗接种列表&搜索
+PATCH  /v1/driver_epidemic/health_code/edit                         # DCMS-健康码编辑
+GET    /v1/driver_epidemic/health_code/list                         # DCMS-健康码列表&搜索
+POST   /v1/driver_epidemic/venue_code/audit                         # DCMS-场所码审核
+GET    /v1/driver_epidemic/venue_code/list                          # DCMS-场所码列表&搜索
+
+# --- 白名单 ---
+POST   /v1/whitelist/batch                                          # 优选白名单导入删除
+POST   /v1/whitelist/closecitys                                     # 优选关闭城市
+
+# --- 策略平台 ---
+
+# --- 精准派 ---
+
+# --- 账号变更 ---
+POST   /v1/driver_client/account/change_mobile/handle               # 修改手机号-手机号更换处理
+GET    /v1/driver_client/account/change_mobile/occupy               # 修改手机号-新手机号是否被占用
+GET    /v1/driver_client/account/face/face_id                       # 修改手机号/账号找回-获取人脸识别face_id
+POST   /v1/driver_client/account/face/face_result                   # 修改手机号/账号找回-人脸识别结果验证
+POST   /v1/driver_client/account/face/task                          # 修改手机号/账号找回-申请人脸识别工单任务
+POST   /v1/driver_client/account/find/login                         # 账号找回-虚拟登录
+
+# --- 车型相关 ---
+GET    /v1/brand/brand-base/:id/exist-car                           # 校验车型下是否有车辆
+
+# --- 车辆管理 ---
+GET    /car/v1/config/car_level                                     # 获取车辆等级配置
+GET    /car/v1/government/airport/transit                           # 政府机场通行信息
+POST   /v1/car_insurances                                           # 添加或编辑车辆保险信息
+GET    /v1/car_insurances/:id                                       # 查看车辆保险信息详情
+POST   /v1/cars                                                     # 添加
+GET    /v1/cars                                                     # 列表 (二期修改)
+GET    /v1/cars/:id                                                 # 详情
+PUT    /v1/cars/:id                                                 # 修改
+GET    /v1/cars_1590373307939                                       # 列表 (二期修改) (弃用)
+PUT    /v1/netCars/:id                                              # 修改网约信息
+
+# --- 车队 ---
+GET    /resource/v1/company/margin                                  # 获取押金信息
+POST   /resource/v1/company/margin_acc_add                          # 车队保证金新增凭据
+POST   /resource/v1/company/margin_acc_back                         # 车队保证金退还凭据
+POST   /resource/v1/company/margin_acc_update                       # 车队保证金变更凭据
+POST   /resource/v1/company/margin_img_update                       # 保证金凭据变更
+GET    /resource/v1/company/step_search                             # 车队查询-递进式0=-财务使用
+
+# --- 运力白名单 ---
+GET    /dcms/v1/capacity/white_list                                 # 白名单列表接口
+POST   /dcms/v1/capacity/white_remove                               # 白名单单个移除接口
+POST   /dcms/v1/capacity/white_upload                               # 运力白名单批量添加移除接口
+
+# --- 预约圈选 ---
+
+
+# ==================== jryg-user (108 个接口) ====================
+
+# --- 会话相关 ---
+POST   /user/alipay/register                                        # 支付宝注册登陆
+GET    /user/alipay/userInfo                                        # 支付宝注册用户信息
+POST   /user/aplipay/signIn                                         # 支付宝登陆
+POST   /user/apple/register                                         # apple注册登陆
+POST   /user/apple/signIn                                           # apple登陆
+POST   /user/captcha/signIn                                         # 验证码注册登陆
+POST   /user/captcha/verify                                         # 验证码校验
+POST   /user/cast/signIn                                            # 航天五院联合授权登陆
+POST   /user/channel/authCancel                                     # 外部渠道授权取消
+GET    /user/channel/authToken                                      # 获取外部渠道授权信息
+POST   /user/douyin/register                                        # 抖音注册登陆
+POST   /user/douyin/signIn                                          # 抖音登陆
+GET    /user/douyin/userInfo                                        # 抖音注册用户信息
+GET    /user/mobile/bind                                            # 获取手机号登陆绑定关系
+GET    /user/mobile/limitCheck                                      #  手机号限制检查
+POST   /user/password/reset                                         # 修改密码
+POST   /user/password/signIn                                        # 密码码注册登陆
+POST   /user/password/verify                                        # 密码检查
+POST   /user/quick/signIn                                           # 手机号一键注册登陆
+POST   /user/refreshToken                                           # 用户刷新 Token [session]
+GET    /user/session/info                                           # 获取用户会话信息
+POST   /user/signOut                                                # 用户退出登录 [session]
+POST   /user/sms/captcha/send                                       # 短信验证码发送
+POST   /user/wechat/register                                        # 微信注册登陆
+POST   /user/wechat/signIn                                          # 微信登陆
+GET    /user/wechat/userInfo                                        # 微信注册用户信息
+POST   /user/wxWorkAi/transferChat                                  # 企微会话人工介入
+POST   /user/wxWorkAi/transferChatEnd                               # 企微会话结束
+POST   /user/wxWorkAi/transferChatList                              # 企微会话列表
+
+# --- 公共分类 ---
+GET    /user/admin/detail                                           # （后台）用户中心详情
+GET    /user/admin/list                                             # （后台）用户中心列表
+GET    /user/basics/info                                            # 获取用户基本信息
+GET    /user/cancel/info                                            # 获取注销用户信息
+GET    /user/channel/accessToken                                    # 获取授权token
+GET    /user/checkExists                                            # 检查用户是否存在
+POST   /user/delBasicUserInfo                                       # 删除平台用户信息
+POST   /user/idaas/accessToken                                      # 阿里云本机一键快捷登陆应用token获取 [user]
+POST   /user/info/modify                                            # 修改用户信息
+POST   /user/jpush/save                                             # 极光注册信息保存
+POST   /user/logOut                                                 # 用户注销 [user]
+POST   /user/mobile/modify                                          # 修改电话号码
+POST   /user/newPay/check                                           # 用户信用记录校验
+POST   /user/newUser/check                                          # 新用户校验
+GET    /user/oauth/list                                             # 获取用户授权信息
+POST   /user/order/finishNum                                        # 用户完单量
+POST   /user/photo/modify                                           # 修改用户头像
+POST   /user/privacyAgreement/agree                                 # 用户协议同意
+GET    /user/privacyAgreement/check                                 # 检测用户协议
+POST   /user/refreshSession                                         # 刷新会话
+POST   /user/register                                               # 用户注册
+GET    /user/wechat/addWxPayInfo                                    # 添加用户支付记录去重信息
+GET    /user/wechat/getWxPayInfo                                    # 查询用户支付记录去重信息
+
+# --- 回调 ---
+POST   /user/wechat/appletMsg/callback                              # 微信小程序用户授权回调
+POST   /user/wechat/followOfficial/callback                         # 微信用户关注公众号通知
+POST   /user/wechat/work/chat/action                                # 企微群回调通知
+POST   /user/wechat/work/dept/action                                # 企微通讯录回调通知
+POST   /user/wxWorkAi/message/action                                # 企微消息回调
+POST   /wechat/work/user/action                                     # 企微用户行为通知
+
+# --- 小红书 ---
+GET    /user/xhs/accessToken                                        # 获取授权token
+POST   /user/xhs/afterSaleAudit                                     # 售后退货审核
+GET    /user/xhs/afterSaleReasons                                   # 小红书售后原因
+GET    /user/xhs/getOrderDetail                                     # 获取小红书订单详情
+POST   /user/xhs/orderDeliver                                       # 小红书订单发货
+GET    /user/xhs/refreshToken                                       # 刷新token
+
+# --- 常用地址 ---
+GET    /user/address/list                                           # 获取乘客常用地址
+POST   /user/address/remove                                         # 删除乘客常用地址
+POST   /user/address/save                                           # 保存乘客常用地址
+
+# --- 微信 ---
+GET    /user/coupon/issue                                           # 获取微信商家券发放请求串
+GET    /user/douyin/applet/scheme                                   # 获取抖音小程序动态短链
+GET    /user/payscore/auth                                          # 获取微信支付分授权串
+GET    /user/payscore/info                                          # 获取微信支付分授权信息
+POST   /user/payscore/sign                                          # 微信支付分授权签约通知
+GET    /user/payscore/status                                        # 获取微信支付分授权状态
+POST   /user/payscore/unbind                                        # 微信支付分授权解除
+GET    /user/wechat/applet/auth                                     # 获取微信小程序登陆授权
+GET    /user/wechat/applet/scheme                                   # 获取微信小程序动态短链
+GET    /user/wechat/appletMsg                                       # 获取订阅消息id
+GET    /user/wechat/auth                                            # 获取微信授权请求串
+GET    /user/wechat/authToken                                       # 获取微信授权token
+GET    /user/wechat/info                                            # 获取微信侧用户信息
+POST   /user/wechat/updateWxUser                                    # 更新用户微信昵称-头像
+GET    /user/wechat/userList                                        # 查询企微群用户
+GET    /user/wechat/work/chat/qrCode                                # 企微活码地址
+GET    /user/wechat/work/chat/user                                  # 企微群用户信息查询
+GET    /user/weixin/info                                            # 获取用户微信授权基本信息
+GET    /user/wxJs/config                                            # 获取微信JS-SDK授权参数
+POST   /user/wxUserInfo/save                                        # 保存微信授权用户信息
+
+# --- 抖音 ---
+POST   /user/applet/updateAppletMsgSend                             # 更新订阅消息发送记录
+GET    /user/douyin/applet/link                                     # 获取抖音小程序动态短链
+POST   /user/douyin/applet/notify                                   # 抖音小程序回调通知
+GET    /user/douyin/appletMsg                                       # 获取订阅消息id
+GET    /user/douyin/prepayConsult                                   # 获取抖音支付优惠
+GET    /user/douyin/share/link                                      # 获取分享链接
+
+# --- 授权签约 ---
+GET    /user/creditPay/auth                                         # 获取信用付授权串
+GET    /user/creditPay/list                                         # 用户开通信用付方式列表
+GET    /user/payContract/info                                       # 授权签约信息查询
+GET    /user/payContract/list                                       # 用户开通信用付方式列表
+POST   /user/payContract/sign                                       # 用户授权签约
+POST   /user/payContract/unsign                                     # 用户授权解除
+POST   /user/payMode/priority                                       # 支付方式优先级设置
+
+# --- 支付宝 ---
+GET    /user/alipay/appletMsg                                       # 获取支付宝订阅消息id
+GET    /user/alipay/saveAuth                                        # 支付宝授权存储
+
+# --- 联系人分享 ---
+POST   /user/contact/append                                         # 增加联系人
+GET    /user/contact/list                                           # 联系人列表
+POST   /user/contact/remove                                         # 删除联系人
+POST   /user/contact/setShare                                       # 设置联系人分享
+GET    /user/share/list                                             # 获取分享列表
+POST   /user/share/setShare                                         # 设置分享
+
+
+# --- 财务接口 ---
+POST   /workorder/driver/api/getRefundAmount                        # 批量获取订单给乘客退款总金额
+POST   /workorder/driver/api/getRefundAmountList                    # 批量获取订单给乘客退款金额列表
+POST   /workorder/driver/api/getSettleAmount_1712053260445          # 批量获取结算金额
+
+# ==================== jryg-wukong (188 个接口) ====================
+
+# --- config ---
+POST   /admin/v1/passenger_config/add                               # 创建配置
+GET    /admin/v1/passenger_config/list                              # 配置列表
+POST   /admin/v1/passenger_config/update                            # 配置更新
+
+# --- 分城市配置一口价门槛 ---
+POST   /jryg-passenger/api/city_threshold/real_order                # api-分城市返回一口价门槛价格（分）
+POST   /jryg-passenger/passenger/city_threshold/citys               # admin-分城市返回一口价门槛价格可编辑城市
+POST   /jryg-passenger/passenger/city_threshold/del                 # admin-分城市返回一口价门槛价格删除
+GET    /jryg-passenger/passenger/city_threshold/list                # admin-分城市返回一口价门槛价格列表
+POST   /jryg-passenger/passenger/city_threshold/update              # admin-分城市返回一口价门槛价格编辑
+
+# --- 前端接口 ---
+GET    /admin/v1/passenger/user/info?phone=15996495541              # 乘客用户ID查询
+POST   /jryg-passenger/api/activity/calendar                        # 营销日历
+POST   /jryg-passenger/api/activity/channel                         # 渠道活动对应活动编码
+POST   /jryg-passenger/api/activity/channel/received                # 渠道活动用户领券-渠道方券
+POST   /jryg-passenger/api/activity/channel/received_status         # 渠道活动用户领券-渠道方券领取状态
+GET    /jryg-passenger/api/activity/channel_img                     # 渠道图片
+POST   /jryg-passenger/api/activity/channel_info                    # 渠道活动对应活动channel
+POST   /jryg-passenger/api/activity/channel_user_push               # 渠道活动用户访问记录
+GET    /jryg-passenger/api/activity/laxin                           # 拉新活动
+POST   /jryg-passenger/api/activity/norm                            # 活动参与
+POST   /jryg-passenger/api/activity/sec_kill                        # 秒杀抢券
+POST   /jryg-passenger/api/activity/sec_kill_coupon_list            # 参与活动展示领取券列表
+POST   /jryg-passenger/api/activity/sec_kill_status                 # 获取秒杀活动信息：可领取+倒计时（秒）
+POST   /jryg-passenger/api/activity/sec_kill_user_list              # 秒杀抢券-参与用户列表
+GET    /jryg-passenger/api/activity/wx_work_chat_conifg             # 微信客服配置信息
+POST   /jryg-passenger/api/basic/config                             # 企微大模型开关设置信息
+GET    /jryg-passenger/api/basic/work_time                          # 判断当前是否工作时间
+POST   /jryg-passenger/api/dy_order/coupon                          # 抖店优惠券锁定-核销抖店订单
+POST   /jryg-passenger/api/site_show                                # 乘客端获取资源位信息
+POST   /jryg-passenger/api/xhs/order                                # 小红书订单状态变更
+POST   /jryg-passenger/api/xhs/order_refund                         # 小红书订单售后回调
+
+# --- 城市级别 ---
+POST   /admin/v1/city_level/add                                     # 城市级别创建
+POST   /admin/v1/city_level/del                                     # 城市级别删除
+GET    /admin/v1/city_level/list                                    # 城市级别列表
+POST   /admin/v1/city_level/update                                  # 城市级别修改
+POST   /admin/v1/city_level_coupon/delete_coupon                    # 删除本行
+GET    /admin/v1/city_level_coupon/detail                           # 城市级别每日发券详情（分渠道）
+GET    /admin/v1/city_level_coupon/list                             # 城市级别（发券）列表
+GET    /admin/v1/city_level_coupon/terminal_coupon_list             # 返回每个渠道一周内每天的发券信息
+POST   /admin/v1/city_level_coupon/update                           # 城市级别（发券）更新优惠券和图片
+GET    /admin/v1/city_level_coupon/update                           # (new)根据渠道更新每日发券（分渠道）
+GET    /admin/v1/city_user/download_url                             # 城市用户下载zip地址获取
+GET    /admin/v1/city_user/export                                   # 城市用户下载
+GET    /admin/v1/coupon/split_terminal_coupon                       # 通过优惠券ids返回各渠道对应的couponid
+POST   /jryg-passenger/api/city_level/ai_show                       # 按城市获取弹AI屏和内容
+GET    /jryg-passenger/api/city_level/citys                         # 获取已配置城市列表
+POST   /jryg-passenger/api/city_level/coupon                        # 按城市获取弹优惠内容
+POST   /jryg-passenger/api/city_level/show                          # 按城市获取弹屏和优惠券（乘客端）
+
+# --- 微信 ---
+GET    /admin/v1/wechat/official/material_list                      # 微信公众号素材列表
+GET    /admin/v1/wechat/official/menu                               # 微信公众号菜单列表
+POST   /admin/v1/wechat/official/menu_create                        # 微信公众号菜单创建
+POST   /admin/v1/wechat/official/menu_del                           # 微信公众号菜单删除
+POST   /admin/v1/wechat/official/menu_update                        # 微信公众号菜单更新
+GET    /admin/v1/wechat/official/message_reply                      # 微信公众号回复列表
+GET    /admin/v1/wechat/official/message_reply_update               # 微信公众号回复更新
+
+# --- 抖音 ---
+POST   /admin/v1/douyin/follow/list                                 # （后台）抖音直播间关注列表
+POST   /admin/v1/douyin/follow/update                               # （后台）抖音直播间关注修改
+POST   /admin/v1/douyin/live/add                                    # （后台）抖音直播间创建
+GET    /admin/v1/douyin/live/list                                   # （后台）抖音直播间列表
+POST   /admin/v1/douyin/live/update_status                          # （后台）抖音直播间修改状态
+GET    /admin/v1/goods/detail                                       # （后台）卡券商品详情
+POST   /admin/v1/goods/enable                                       # （后台）启用卡券商品
+GET    /admin/v1/goods/list                                         # （后台）卡券商品列表
+POST   /admin/v1/goods/stop                                         # （后台）停用卡券商品
+GET    /admin/v1/goods_order/after_sale/message_list                # （后台）抖音售后场景文案
+POST   /admin/v1/goods_order/after_sale/message_update              # （后台）抖音售后场景文案编辑
+GET    /admin/v1/goods_order/conditions                             # （后台）卡券购买记录-查询条件
+GET    /admin/v1/goods_order/detail                                 # （后台）卡券购买订单详情
+GET    /admin/v1/goods_order/list                                   # （后台）卡券购买记录列表
+POST   /admin/v1/goods_order/order_check                            # 抖音订单校验-同步抖音订单状态
+POST   /admin/v1/goods_order/return                                 # （后台）卡券购买订单退回
+GET    /admin/v1/goods_order/show_mobile                            # （后台）卡券购买订单手机号展示
+GET    /admin/v1/goods_order/source_tag                             # 抖店订单-抖店订单分销渠道信息
+GET    /jryg-passenger/api/activity/douyin/config                   # (api)抖音活动配置
+POST   /jryg-passenger/api/dy_order/cancel                          # 订单虚拟商品充值撤单(卡券)
+POST   /jryg-passenger/api/dy_order/message                         # 订单虚拟商品订单消息回调
+POST   /jryg-passenger/api/dy_order/order                           # 订单虚拟商品充值(卡券)-订单回调
+POST   /jryg-passenger/api/dy_order/show                            # 订单虚拟商品充值状态查询(卡券)
+POST   /jryg-passenger/api/dy_order/topup                           # 订单虚拟商品充值(卡券)
+
+# --- 抽奖活动 ---
+POST   /admin/v1/activity/draw/add                                  # 抽奖活动创建
+GET    /admin/v1/activity/draw/detail                               # 抽奖活动详情
+GET    /admin/v1/activity/draw/follow_user                          # 抽奖活动创建-员工列表
+GET    /admin/v1/activity/draw/list                                 # 抽奖活动列表
+GET    /admin/v1/activity/draw/update                               # 抽奖活动编辑
+GET    /admin/v1/activity/draw/update_status                        # 抽奖活动上下线
+POST   /jryg-passenger/api/activity/draw                            # api-抽奖活动-参加
+POST   /jryg-passenger/api/activity/draw_info                       # api-抽奖活动-详情
+POST   /jryg-passenger/api/activity/draw_my_list                    # api-抽奖活动-我的抽奖记录
+POST   /jryg-passenger/api/activity/draw_recommend                  # api-抽奖活动-获取邀请次数
+POST   /jryg-passenger/api/activity/draw_recommend_list             # api-抽奖活动-我的邀请记录
+POST   /jryg-passenger/api/activity/draw_user_list                  # api-抽奖活动-抽奖成功用户列表
+
+# --- 支付宝 ---
+POST   /admin/v1/activity/zfb/add                                   # admin-支付宝-活动创建
+POST   /admin/v1/activity/zfb/del                                   # admin-支付宝活动作废
+GET    /admin/v1/activity/zfb/detail                                # admin-支付宝活动详情
+GET    /admin/v1/activity/zfb/list                                  # admin-支付宝活动列表
+POST   /admin/v1/activity/zfb/offline                               # admin-支付宝活动下线
+POST   /jryg-passenger/api/activity/zfb/marketing                   # api-支付宝小程序渠道活动
+POST   /jryg-passenger/api/activity/zfb/participate                 # api-支付宝小程序渠道活动参与成功
+
+# --- 活动 ---
+POST   /admin/v1/activity/channel_action                            # 渠道活动配置操作
+POST   /admin/v1/activity/channel_add                               # 渠道活动配置新建
+GET    /admin/v1/activity/channel_detail                            # 渠道活动配置详情
+GET    /admin/v1/activity/channel_list                              # 渠道活动配置列表
+POST   /admin/v1/activity/channel_update                            # 渠道活动配置更新
+POST   /admin/v1/activity/img/add                                   # 活动图片创建
+POST   /admin/v1/activity/img/del                                   # 活动图片删除
+GET    /admin/v1/activity/img/detail                                # 活动图片详情
+GET    /admin/v1/activity/img/list                                  # 活动图片列表
+POST   /admin/v1/activity/img/update                                # 活动图片编辑
+POST   /admin/v1/activity/norm_add                                  # 活动创建
+POST   /admin/v1/activity/norm_change_coupon                        # 活动调整券包
+POST   /admin/v1/activity/norm_del                                  # 活动作废
+POST   /admin/v1/activity/norm_delay                                # 活动延期
+GET    /admin/v1/activity/norm_detail                               # 活动详情
+GET    /admin/v1/activity/norm_list                                 # 活动列表
+POST   /admin/v1/activity/norm_offline                              # 活动下线
+GET    /admin/v1/activity/norm_user                                 # 活动用户参与列表
+GET    /admin/v1/activity/norm_user_export                          # 活动用户参与导出
+POST   /admin/v1/activity/shared/action                             # 分享活动操作
+POST   /admin/v1/activity/shared/add                                # 分享活动创建
+POST   /admin/v1/activity/shared/del                                # 分享活动作废
+GET    /admin/v1/activity/shared/detail                             # 分享活动详情
+GET    /admin/v1/activity/shared/list                               # 分享活动列表
+POST   /admin/v1/activity/shared/offline                            # 分享活动提前下线
+GET    /admin/v1/activity/shared/record                             # 分享活动记录
+POST   /admin/v1/wx_work/qr_code/add                                # 企微群渠道码创建
+POST   /admin/v1/wx_work/qr_code/del                                # 企微群渠道码删除
+GET    /admin/v1/wx_work/qr_code/detail?id=1                        # 企微群渠道码详情
+GET    /admin/v1/wx_work/qr_code/list                               # 企微群渠道码列表
+POST   /admin/v1/wx_work/qr_code/update                             # 企微群渠道码更新
+POST   /jryg-passenger/api/activity/channel/config                  # API-渠道活动配置信息
+POST   /jryg-passenger/api/activity/shared/info                     # API-分享活动信息
+POST   /jryg-passenger/api/activity/shared/receive                  # API-分享活动领券
+POST   /jryg-passenger/api/channel/coupon/config                    # 渠道发券配置查询
+
+# --- 消息通知 ---
+GET    /admin/v1/app_push/add                                       # app-push任务创建
+POST   /admin/v1/app_push/del                                       # app-push任务作废
+GET    /admin/v1/app_push/detail?id=2                               # app-push任务详情
+GET    /admin/v1/app_push/list                                      # app-push任务列表
+GET    /admin/v1/app_push/records                                   # app-push任务发放记录
+POST   /admin/v1/app_push/status                                    # app-push任务修改状态
+GET    /admin/v1/app_push/update                                    # app-push任务编辑
+GET    /admin/v1/task_job/subscribe/temp_list                       # 订阅消息-模板获取
+POST   /admin/v1/task_job/subscribe_add                             # 创建订阅消息任务
+GET    /admin/v1/task_job/subscribe_del                             # 作废订阅消息
+GET    /admin/v1/task_job/subscribe_detail                          # 订阅消息任务详情
+GET    /admin/v1/task_job/subscribe_list                            # 订阅消息列表
+GET    /admin/v1/task_job/subscribe_stop                            # 下线订阅消息
+POST   /admin/v1/task_job/subscribe_update                          # 更新订阅消息任务
+POST   /admin/v1/wx_work_message/add                                # 创建企微群发
+GET    /admin/v1/wx_work_message/conditions                         # 企微圈选人员条件设置
+POST   /admin/v1/wx_work_message/del                                # 作废企微群发
+GET    /admin/v1/wx_work_message/detail?id=20                       # 企微群发详情
+GET    /admin/v1/wx_work_message/list                               # 企微群发列表
+GET    /admin/v1/wx_work_message/search                             # 企微圈选人员任务发起
+GET    /admin/v1/wx_work_message/search_result                      # 企微圈选人员任务结果查询
+POST   /admin/v1/wx_work_message/update                             # 更新企微群发
+POST   /jryg-passenger/api/activity/app_push                        # api-app-push活动参与-领券
+POST   /jryg-passenger/api/activity/app_push_coupons                # api-app-push活动参与-领券详情
+POST   /jryg-passenger/api/activity/app_push_info                   # api-app-push活动落地页
+
+# --- 渠道活动 ---
+POST   /admin/v1/activity/channel/code/add                          # 渠道券码创建
+POST   /admin/v1/activity/channel/code/append                       # 渠道券码继续上传
+GET    /admin/v1/activity/channel/code/detail                       # 活动券码详情
+GET    /admin/v1/activity/channel/code/list                         # 渠道券码列表
+GET    /admin/v1/activity/channel/code/records                      # 活动券码上传记录
+POST   /admin/v1/channel/coupon/channel                             # 渠道发券-配置优惠券
+GET    /admin/v1/channel/coupon/channel_list                        # 渠道发券配置渠道列表
+POST   /admin/v1/channel/coupon/coupon_sms_update                   # 渠道发券成功短信通知更新
+GET    /admin/v1/channel/coupon/detail                              # 渠道发券配置详情
+GET    /admin/v1/channel/coupon/list                                # 渠道发券配置列表
+POST   /admin/v1/channel/coupon/new_channel                         # 渠道发券配置创建新渠道
+POST   /admin/v1/channel/coupon/update                              # 渠道发券配置编辑
+GET    /admin/v1/channel/coupon_sms_detail                          # 渠道发券成功短信通知详情
+
+# --- 用户中心 ---
+GET    /admin/v1/user/info                                          # 用户信息
+GET    /admin/v1/user/list                                          # 用户列表
+GET    /admin/v1/user/show_mobile                                   # 显示手机号
+
+# --- 短链 ---
+POST   /admin/v1/short_link/add                                     # 短链创建
+POST   /admin/v1/short_link/detail                                  # 短链详情
+GET    /admin/v1/short_link/list                                    # 短链列表
+POST   /admin/v1/short_link/reset                                   # 短链重新生成
+GET    /admin/v1/short_link/terminal                                # 短链终端
+
+# --- 秒杀活动后台管理 ---
+POST   /admin/v1/activity/sec_killing_add                           # 活动创建
+POST   /admin/v1/activity/sec_killing_del                           # 活动作废
+GET    /admin/v1/activity/sec_killing_detail?activity_id=111        # 活动详情
+GET    /admin/v1/activity/sec_killing_list                          # 活动列表
+POST   /admin/v1/activity/sec_killing_user_list                     # 活动用户参与列表
+GET    /admin/v1/activity/sec_killing_user_list                     # 活动用户参与列表-导出
+
+# --- 资源位后台管理 ---
+POST   /admin/v1/passenger/add_site                                 # 资源位创建
+GET    /admin/v1/passenger/list_site                                # 资源位列表
+GET    /admin/v1/passenger/oss/get_policy_token                     # 获取oss token
+POST   /admin/v1/passenger/oss/set_acl                              # oss文件属性设置
+POST   /admin/v1/passenger/update_site                              # 资源位更新
+
+
+# ==================== map-service (126 个接口) ====================
+
+# --- 【后台】一对多通用业务围栏后台接口 ---
+POST   /admin/v1/multi_fence_bind/add                               # 添加通用围栏
+POST   /admin/v1/multi_fence_bind/delete                            # 删除通用围栏
+GET    /admin/v1/multi_fence_bind/detail                            # 获取通用围栏详情
+GET    /admin/v1/multi_fence_bind/page                              # 分页查询通用围栏
+POST   /admin/v1/multi_fence_bind/update                            # 更新通用围栏
+
+# --- 【后台】偏好围栏 ---
+POST   /admin/v1/pick/add                                           # 创建偏好围栏
+POST   /admin/v1/pick/auto_perfect_data                             # 批量自动完善偏好围栏数据（慎用）
+GET    /admin/v1/pick/page                                          # 偏好围栏列表
+POST   /admin/v1/pick/shift                                         # 偏好围栏上移下移置顶
+POST   /admin/v1/pick/sort                                          # 排序偏好围栏
+POST   /admin/v1/pick/update                                        # 更新偏好围栏
+
+# --- 【后台】围栏接口 v2 ---
+POST   /admin/v1/fence/status/toggle                                # 业务围栏通用启停切换（带定时功能）
+
+# --- 【后台】基础地理围栏 ---
+GET    /admin/v1/custom_fence/info                                  # 地理围栏信息
+GET    /admin/v1/custom_fence/list                                  # 地理围栏列表
+GET    /admin/v1/fence/batch/info                                   # 批量地理围栏信息
+POST   /admin/v1/recommend/add                                      # 添加推荐点围栏
+POST   /admin/v1/recommend/update                                   # 更新推荐点围栏
+
+# --- 【后台】报价围栏 ---
+POST   /admin/v1/estimate/add                                       # 添加报价围栏（绑定基础围栏）
+POST   /admin/v1/estimate/update                                    # 后台API-编辑报价围栏
+
+# --- 【后台】热区自动保底围栏 ---
+POST   /admin/v1/auto_income_floor/create                           # 创建热区自动保底围栏
+POST   /admin/v1/auto_income_floor/delete                           # 删除热区自动保底围栏
+GET    /admin/v1/auto_income_floor/info                             # 热区自动保底围栏详情
+GET    /admin/v1/auto_income_floor/page                             # 热区自动保底围栏列表
+POST   /admin/v1/auto_income_floor/update_info                      # 更新热区自动保底围栏
+
+# --- 【后台】纠偏围栏  ---
+POST   /admin/v1/correction/activate                                # 启用纠偏围栏
+POST   /admin/v1/correction/create                                  # 创建纠偏围栏
+POST   /admin/v1/correction/delete                                  # 删除纠偏围栏
+GET    /admin/v1/correction/page                                    # 纠偏围栏列表
+POST   /admin/v1/correction/update_info                             # 更新纠偏围栏
+
+# --- 【后台】虚拟接围栏 ---
+POST   /admin/v1/virtual/activate                                   # 启用虚拟接围栏
+POST   /admin/v1/virtual/add                                        # 创建（绑定）虚拟接围栏
+POST   /admin/v1/virtual/delete                                     # 删除虚拟接围栏
+GET    /admin/v1/virtual/page                                       # 预约虚拟接围栏列表
+POST   /admin/v1/virtual/update                                     # 更新限单围栏
+
+# --- 【后台】逆地理围栏 ---
+GET    /admin/v1/regeo/page                                         # 查询逆地理围栏列表
+GET    /admin/v1/regeo/page_1769227006267                           # 查询逆地理围栏列表_copy
+POST   /admin/v1/regeo/update                                       # 编辑逆地理围栏
+
+# --- 【后台】限单围栏 ---
+POST   /admin/v1/limit/activate                                     # 启用限单围栏
+POST   /admin/v1/limit/add                                          # 创建（绑定）限单围栏
+POST   /admin/v1/limit/delete                                       # 删除限单围栏
+GET    /admin/v1/limit/page                                         # 限单围栏列表
+POST   /admin/v1/limit/update                                       # 更新限单围栏
+
+# --- 【对外接口】地理围栏 ---
+GET    /v1/areafence/check                                          # 区域围栏校验
+GET    /v1/booking_virtual_taking                                   # 预约虚拟接围栏校验（预约虚拟接）
+POST   /v1/common/fence/check                                       # 通用围栏校验
+POST   /v1/common/fence/check_raw                                   # 通用自定义围栏校验
+GET    /v1/correction                                               # 起终点纠偏
+GET    /v1/estimate_check                                           # 校验坐标是否命中报价围栏
+GET    /v1/estimate_list                                            # 查询城市启用报价围栏列表
+GET    /v1/estimate_track                                           # 获取订单抽析后预估路径
+POST   /v1/forbid_check                                             # 禁单围栏校验（滴滴特惠）
+POST   /v1/forbid_dispatch/batch/check                              # 【批量】不派单围栏校验
+GET    /v1/forbid_dispatch_check                                    # 不派单围栏校验
+POST   /v1/forbid_estimate/batch/check                              # 【批量】不报价围栏校验
+GET    /v1/forbid_estimate_check                                    # 不报价围栏校验
+POST   /v1/forbid_finish/batch/check                                # 【批量】不结束订单围栏校验
+GET    /v1/forbid_finish_check                                      # 不结束订单围栏校验
+GET    /v1/income_floor/check                                       # 即时保底围栏校验
+GET    /v1/income_floor/detail                                      # 查询即时保底围栏详情
+GET    /v1/income_floor/list                                        # 查询城市启用即时保底围栏列表
+GET    /v1/income_floor/mutex/list                                  # 城市保底围栏互斥关系围栏列表
+GET    /v1/income_floor_rank/fence/check                            # 【废弃-方案变更不能准确校验】分等级围栏校验
+GET    /v1/income_floor_rank/fence/list                             # 分等级围栏列表
+POST   /v1/pick/batch/check                                         # 【批量】是否命中偏好围栏校验（偏好围栏）
+GET    /v1/pick/page                                                # 偏好围栏列表
+POST   /v1/pick_check                                               # 是否命中偏好围栏校验（偏好围栏）
+GET    /v1/pick_list                                                # 查询城市启用围栏列表（偏好围栏）
+POST   /v1/relation_check                                           # 【派单围栏】下单围栏校验
+GET    /v1/relation_dispatch/info                                   # 派单围栏-下单围栏详情
+GET    /v1/relation_dispatch/list                                   # 派单围栏-下单围栏列表
+POST   /v1/relation_dispatch_check                                  # 【派单围栏】嵌套围栏校验
+
+# --- 【对外接口】天气接口 ---
+GET    /weather/v1/city                                             # 查询城市
+GET    /weather/v1/info                                             # 查询天气情况
+
+# --- 【对外接口】滴滴接口 ---
+GET    /v1/direction/didi                                           # 滴滴路线规划
+
+# --- 【对外接口】百度接口 ---
+GET    /v1/direction/baidu                                          # 百度路线规划
+GET    /v1/directionlite/baidu                                      # 百度轻量路线规划
+
+# --- 【对外接口】腾讯接口 ---
+GET    /v1/direction/tmap                                           # 腾讯路线规划
+
+# --- 【对外接口】高德接口 ---
+GET    /v1/a_map/poi                                                # 搜索 POI
+GET    /v1/direction/amap                                           # 高德路线规划
+GET    /v1/distance                                                 # 批量算距
+GET    /v1/get_distance                                             # 求两点间距离接口【废弃】
+GET    /v1/matrix_distance                                          # 求两点间导航距离
+GET    /v1/regeo                                                    # 逆城市
+GET    /v1/regeo/around/points                                      # 周边POI
+GET    /v1/regeo/point                                              # 逆地址
+GET    /v1/regeo/points                                             # 逆地址_批量
+
+# --- 围栏接口V2 ---
+POST   /fence/v2/common/check                                       # 通用围栏
+POST   /fence/v2/common/detail                                      # 通用围栏详情查询
+POST   /fence/v2/custom/add                                         # 【自定义围栏】添加围栏
+POST   /fence/v2/custom/check                                       # 自定义围栏
+POST   /fence/v2/fence/batch/check                                  # 批量通用围栏校验
+GET    /fence/v2/fence/list                                         # 通用围栏列表查询
+POST   /fence/v2/recommend/check                                    # 推荐点围栏
+POST   /fence/v2/typeless/batch/check                               # 批量无类型围栏校验
+POST   /fence/v2/typeless/check                                     # 无类型围栏校验
+POST   /v2/listening/releation/batch/check                          # 【批量-听单检测】派单围栏校验
+POST   /v2/pick/batch/check                                         # 【批量】是否命中偏好围栏校验V2
+
+# --- 图商接口V2 ---
+POST   /fence/v2/restriction/check                                  # 限行-轨迹穿行校验
+POST   /fence/v2/restriction/vehicle/check                          # 限行-车辆校验
+GET    /v2/direction                                                # 路线规划
+GET    /v2/direction/record_ids                                     # 根据记录ID获取路线
+GET    /v2/distance                                                 # 批量算距
+GET    /v2/geo                                                      # 地址编码
+GET    /v2/location/ip                                              # IP定位
+GET    /v2/noparking                                                # 禁停围栏
+GET    /v2/place                                                    # POI搜索
+POST   /v2/poi/match                                                # 坐标匹配图商poiid
+GET    /v2/recommend                                                # 推荐上车点
+GET    /v2/regeo/point                                              # 逆地址
+GET    /v2/regeo/points                                             # 批量逆地址
+POST   /v2/restriction                                              # 限行
+POST   /v2/restriction/matrix                                       # 限行-矩阵
+POST   /v2/route/bind                                               # 路线绑定
+GET    /v2/staticmap                                                # 生成静态图片
+POST   /v2/sync_map_order                                           # 同步图商订单信息
+
+# --- 智驾 poi 站点 ---
+GET    /v1/ponypilot/poi/list                                       # 智驾站点列表
+GET    /v1/ponypilot/recommend_place/details                        # 推荐上车点详情查询
+GET    /v1/ponypilot/recommend_place/list                           # 推荐上车点topN
+POST   /v1/ponypilot/sync/poi                                       # 小马智行站点同步
+
+# --- 香港出租车 ---
+GET    /v1/regeo/point_1769594705153                                # 逆地址
+GET    /v1/regeo_1769594594018                                      # 逆城市
+GET    /v2/direction_1769594758660                                  # 路线规划
+GET    /v2/distance_1769754103976                                   # 批量算距_copy
+GET    /v2/place_1769594795112                                      # POI搜索
+
+
+# ==================== order (22 个接口) ====================
+
+# --- CApp一键报警 ---
+POST   /v3/alarm/emergencycall                                      # CApp一键报警
+
+# --- Mis后台查询API ---
+GET    /order/mis/v1/booking/list                                   # Mis预约订单列表
+GET    /order/mis/v1/real/list                                      # Mis即时订单列表
+
+# --- 公共分类 ---
+GET    /order/v1/all/:order_id/base                                 # 订单基础信息
+GET    /order/v1/all/:order_id/car_order                            # 订单基础信息（订单地址信息）
+GET    /order/v1/all/:order_id/order_agent                          # 获取订单渠道信息
+GET    /order/v1/all/:order_id/order_sound                          # 订单录音信息
+
+# --- 即时订单 ---
+GET    /order/v1/real/:order_id/estimate_points                     # 即时订单预估轨迹
+GET    /order/v1/real/:order_id/forecast                            # 即时订单预估价格信息
+GET    /order/v1/real/:order_id/reality                             # 即时订单完单实际费用
+POST   /v3/order-price/assessDetailByEstimateID                     # Capp预估价格明细
+POST   /v3/order-price/priceRuleByWorkType                          # 计费规则
+
+# --- 小程序扫码下单 ---
+POST   /v3/scan/order/calldriver                                    # 下单接口
+POST   /v3/scan/order/notice                                        # 扫码通知接口
+POST   /v3/scan/order/price                                         # 扫码下单价格预估
+
+# --- 日租订单 ---
+GET    /order/v1/day/:order_id/forecast                             # 日租预估
+
+# --- 预约订单 ---
+GET    /order/v1/booking/:order_id/base                             # 预约订单基础信息
+GET    /order/v1/booking/:order_id/flight                           # 航班信息（外）
+GET    /order/v1/booking/:order_id/forecast                         # 预约订单预估行程
+GET    /order/v1/booking/:order_id/pickup_flight                    # 接机航班信息
+
+
+# ==================== order-center (170 个接口) ====================
+
+# --- ID 发号器 ---
+GET    /v1/common/ids                                               # ID  发号器
+
+# --- 【后台接口】车内录音证据标记 ---
+POST   /v1/admin/recording/evidence/add                             # 录音证据添加
+POST   /v1/admin/recording/evidence/delete                          # 录音证据删除
+GET    /v1/admin/recording/evidence/list                            # 检索录音证据
+POST   /v1/admin/recording/evidence/update                          # 录音证据更新
+
+# --- 乘客选路 ---
+POST   /v1/common/order/choose_route/add                            # 增加新增路线接
+GET    /v1/common/order/choose_route/list                           # 查询订单乘客选择的路线信息
+
+# --- 公用接口 ---
+GET    /order/v1/common/order/status/info                           # 订单状态信息查询接口
+GET    /v1/agent/driver/reassign/search                             # 改派记录查询
+GET    /v1/common/driver/reassign/search                            # 改派记录查询
+POST   /v1/common/driver/recompense/cancel_fee/create               # 保存取消费详情(预约实时)
+POST   /v1/common/order/agent_order_no/list                         # 查询渠道订单编号列表
+POST   /v1/common/order/append/batch                                # 批量获取订单附加信息接口(全类型)
+POST   /v1/common/order/batch                                       # 批量获取订单（查缓存） [未上线]
+POST   /v1/common/order/count                                       # 订单数量（ES）
+GET    /v1/common/order/detail                                      # 订单详情（全类型全数据）
+POST   /v1/common/order/invoice/info                                # capp乘客未开票订单详细信息
+POST   /v1/common/order/invoice/status                              # 更新老库发票状态
+POST   /v1/common/order/list                                        # 订单列表（ES）
+POST   /v1/common/order/order_list                                  # 订单列表(查新库) [未上线]
+POST   /v1/common/order/order_list_1648190591934                    # 订单列表(查新库)_copy [未上线]
+POST   /v1/common/order/order_no/list                               # 查询订单编号列表
+GET    /v1/common/order/show                                        # 订单详情（全类型）
+POST   /v1/common/order/status/batch_get                            # 批量获取订单状态（即时&预约） [未上线]
+POST   /v1/common/order/status/batch_get_1721988955336              # 批量获取订单状态（即时&预约）_copy [未上线]
+GET    /v1/common/order/status/timeline                             # 获取订单状态时间列表（全部类型） [已上线]
+POST   /v1/common/order/uninvoiced/list                             # capp用户待开票列表[旧库]
+POST   /v1/common/order/unpaid_list                                 # 渠道未支付订单列表 [未上线]
+POST   /v1/common/order/users                                       # 批量根据orderID获取订单对应userID(财务修复历史数据用)
+POST   /v1/common/passenger/healthy_code_save                       # 【上海复工】乘客上车后保存健康信息 [未上线]
+GET    /v1/common/passenger/healthy_code_show                       # 【上海复工】乘客健康码信息查询
+POST   /v1/common/passenger/order/list                              # 乘客订单列表 [未上线]
+POST   /v1/common/passenger/uninvoiced/list                         # CAPP乘客待开发票订单列表（新）
+GET    /v1/common/user/unfinished/list                              # 获取用户未完结订单列表 [未上线]
+GET    /v1/common/user/unfinished/order                             # 获取用户未完结订单 [未上线]
+GET    /v2/common/order/show                                        # 订单详情（全类型）批量
+
+# --- 即时/后付费订单 ---
+GET    /v1/agent/driver/exist                                       # 订单是否被接过单
+POST   /v1/agent/order/append/create                                # 订单附加信息创建 [已上线]
+POST   /v1/agent/order/append/edit                                  # 订单附加信息更新/删除 [未上线]
+POST   /v1/agent/order/append/show                                  # 订单附加信息接口
+POST   /v1/agent/order/approach_point/add                           # 订单添加途径点 [未上线]
+GET    /v1/agent/order/approach_point/add_count                     # 订单添加途经点次数(下单后的添加) [未上线]
+POST   /v1/agent/order/approach_point/arrive                        # 到达订单途经点操作 [未上线]
+POST   /v1/agent/order/approach_point/record                        # 订单途经点信息记录 [未上线]
+POST   /v1/agent/order/approach_point/update/record                 # 更新最新途径点记录 [未上线]
+POST   /v1/agent/order/cancel                                       # 订单取消请求
+POST   /v1/agent/order/capp/create                                  # CAPP创建订单
+POST   /v1/agent/order/check/high_value                             # 批量查询订单是否为企业单
+POST   /v1/agent/order/child/append                                 # 多车型子订单追加
+POST   /v1/agent/order/child/append/many                            # 拆单多车型订单批量追加车型
+POST   /v1/agent/order/child/append_1753409246334                   # 多车型子订单追加_copy
+POST   /v1/agent/order/coupon/delete                                # 订单优惠券信息清空
+POST   /v1/agent/order/create                                       # 创建订单[单车型]
+POST   /v1/agent/order/destination/record                           # 订单目的地修改记录
+POST   /v1/agent/order/destination/update                           # 修改目的地 [未上线]
+GET    /v1/agent/order/destination/update_count                     # 获取修改目的地已操作次数 [未上线]
+POST   /v1/agent/order/destination_approach_point/update            # 同时订单修改目的地和添加途经点 [未上线]
+GET    /v1/agent/order/driver/first                                 # 订单首次接单信息接口
+POST   /v1/agent/order/end_charge                                   # 订单提前结束计费（高德特惠一口价增加）
+GET    /v1/agent/order/exist                                        # 订单是否存在
+POST   /v1/agent/order/exists                                       # 批量查询订单是否存在
+POST   /v1/agent/order/force/redispatch                             # 订单强制改派
+GET    /v1/agent/order/main/bind/info                               # 一单多车型主订单绑定子订单信息
+POST   /v1/agent/order/main/cancel                                  # 一单多车型订单取消请求
+POST   /v1/agent/order/main/child/append                            # capp一单多车型订单追加车型
+GET    /v1/agent/order/main/child/list                              # 一单多车型子订单列表
+POST   /v1/agent/order/main/create                                  # capp一单多车型下单
+POST   /v1/agent/order/many/create                                  # 创建订单[多车型]
+POST   /v1/agent/order/many/create_1753359034574                    # 批量追加订单[拆单多车型]
+POST   /v1/agent/order/origin/record                                # 订单出发地修改记录
+POST   /v1/agent/order/origin/update                                # 修改出发地 [未上线]
+GET    /v1/agent/order/origin/update_count                          # 获取修改订单出发地已操作次数
+POST   /v1/agent/order/reset                                        # 重置为新单
+POST   /v1/agent/order/scan/create                                  # 扫码下单
+POST   /v1/agent/order/scan/create_1644908360225                    # 扫码下单_copy
+GET    /v1/agent/order/show                                         # 订单详情
+POST   /v1/agent/order/status                                       # 订单状态修改
+GET    /v1/agent/order/status/timeline                              # 获取订单状态时间列表
+POST   /v1/agent/order/strive/notify                                # 订单中标通知 [未上线]
+POST   /v1/agent/order/update                                       # 订单更新
+GET    /v1/common/user/cancel/count                                 # 获取当天取消次数接口 [未上线]
+POST   /v2/agent/order/append/create                                # 订单附加信息创建(多key) [已上线]
+POST   /v2/agent/order/update                                       # 订单更新V2
+POST   /v2/agent/order/update_info                                  # 更新订单(订单金额+订单状态) [已上线]
+
+# --- 后台接口 ---
+GET    /admin/v1/order/base_detail                                  # 订单基本信息
+GET    /v1/admin/order/list                                         # 订单列表
+POST   /v1/admin/uninvoiced/list                                    # 开票列表
+
+# --- 拆单接口 ---
+POST   /v1/spilt/apply                                              # 生成订单号
+POST   /v1/spilt/bind                                               # 绑定主订单
+GET    /v1/spilt/binding                                            # 获取订单关系
+GET    /v1/spilt/child_list                                         # 子订单列表
+
+# --- 数据同步接口 ---
+POST   /debug/order_status_time/add                                 # 时间轴数据补齐 [测试中,未上线]
+
+# --- 用户数据合规 ---
+POST   /debug/order_passenger/clean                                 # 订单数据清除
+POST   /debug/order_passenger/wait_pay/clean                        # 未支付订单历史数据清除
+
+# --- 老库接口 ---
+GET    /v1/agent/driver/order/cancel-compensate                     # 订单是否有补偿、无补偿原因
+POST   /v1/agent/order/list                                         # 根据orderid列表获取订单列表 [未上线]
+
+# --- 订单外呼记录 ---
+POST   /v1/common/driver/outbound/create                            # 外呼结果创建 [已上线]
+GET    /v1/common/driver/outbound/show                              # 外呼记录查询
+POST   /v1/common/driver/outbound/update                            # 外呼结果更新 [未上线]
+
+# --- 订单改派功能 ---
+POST   /v1/agent/driver/reassign/create                             # 创建实时订单改派记录 [已上线]
+POST   /v1/agent/driver/reassign/update                             # 更新即时订单改派信息 [已上线]
+POST   /v1/booking/driver/reassign/create                           # 创建预约一口价订单改派记录 [已上线]
+
+# --- 订单评价 ---
+GET    /v1/common/user/evaluate                                     # C 端乘客评价-查看订单评价[v1] [已上线]
+POST   /v2/agent/user/comment                                       # C 端乘客评价-添加订单评价[v2] [未上线]
+GET    /v2/common/user/evaluate                                     # C 端乘客评价-查看订单评价[v2]
+
+# --- 车内录音 ---
+POST   /v1/common/order/recording/create                            # 新增订单录音记录
+GET    /v1/common/order/recording/detail                            # 通过主键查询订单录音记录详情
+GET    /v1/common/order/recording/list                              # 订单车内录音列表
+POST   /v1/common/order/recording/update                            # 通过主键更新一条订单录音记录
+
+# --- 通用查询接口 ---
+POST   /v1/common/order/batch/detail                                # 批量订单详情查询
+POST   /v1/common/order/search                                      # 通用订单列表查询 [未上线]
+POST   /v1/common/order/serialorder                                 # 获取订单连环单
+POST   /v2/common/order/list                                        # 订单发票查询 [已上线]
+
+# --- 阳光分系统 ---
+
+# --- 预约订单 ---
+GET    /v1/booking/driver/reassign/search                           # 改派记录查询
+POST   /v1/booking/order/append/create                              # 订单附加信息创建 [未上线]
+POST   /v1/booking/order/append/edit                                # 订单附加信息更新/删除 [未上线]
+POST   /v1/booking/order/append/fee/create                          # 订单附加费信息创建 [未上线]
+POST   /v1/booking/order/append/show                                # 订单附加信息接口
+POST   /v1/booking/order/cancel                                     # 订单取消请求 [未上线]
+POST   /v1/booking/order/create                                     # 创建预约订单 [未上线]
+GET    /v1/booking/order/estimate/fee/info                          # 根据orderID获取订单预估费用信息 [未上线]
+GET    /v1/booking/order/show                                       # 订单详情
+POST   /v1/booking/order/status                                     # 订单状态修改 [未上线]
+GET    /v1/booking/order/status/timeline                            # 获取订单状态时间列表 [已上线]
+POST   /v1/booking/order/update                                     # 订单更新
+GET    /v2/agent/order/exist                                        # 订单是否存在V2
+
+# --- 香港出租车 ---
+POST   /v1/agent/order/main/create_1769593031419                    # capp一单多车型下单
+GET    /v1/agent/order/show_1769593139567                           # 订单详情
+POST   /v2/agent/order/update_info_1769594142654                    # 更新订单(订单金额+订单状态) [已上线]
+
+
+# ==================== order-service (166 个接口) ====================
+
+# --- common通用接口 ---
+POST   /v1/common/fence/check                                       # 通用围栏校验
+POST   /v1/common/lowIpk/getByCity                                  # 根据城市查询极低IPK
+POST   /v1/common/order/cancel                                      # 取消订单（统一入口）
+GET    /v1/common/order/cleanUserInfo                               # 根据订单id删除用户信息
+GET    /v1/common/order/info                                        # 订单信息接口（群聊用）
+GET    /v1/common/order/route/bind                                  # 获取路线绑定信息
+GET    /v1/common/order/supportModifyDest                           # 订单是否支持修改目的地（仅按渠道配置、订单状态和一口价等判定）
+GET    /v1/common/order/supportModifyDestStatus                     # 渠道订单是否支持修改目的地（仅按渠道配置判定，不判断订单状态）
+GET    /v1/common/order/supportModifyOrigin                         # 订单是否支持修改起点（仅按渠道配置、订单状态和是否包含接驾补贴判定）
+POST   /v1/common/order/system/confirm/bill                         # 系统自动推送账单
+
+# --- 乘客端接口 ---
+POST   /order-service/v1/capp/order/appendCar                       # 追加车型
+POST   /order-service/v1/capp/order/cancel_reason                   # 乘客端提交取消原因 [v1]
+POST   /order-service/v1/capp/order/couponInflation                 # 订单优惠券膨胀
+POST   /order-service/v1/capp/order/modifyWaypoint                  # 修改途经点 [v1]
+GET    /order-service/v1/capp/order/modifyWaypointCheck             # 修改途经点检查 [v1]
+POST   /order-service/v1/capp/order/modifyWaypointEstimate          # 修改途经点报价 [v1]
+GET    /order-service/v1/capp/order/orderModifyDest                 # 乘客端修改目的地 [v1]
+POST   /order-service/v1/capp/order/resend                          # 重发订单
+POST   /order-service/v1/capp/order/scan/create                     # capp扫码下单
+POST   /order-service/v1/capp/user/addHistorySearchAddress          # 乘客历史搜索地址添加 [v1]
+POST   /order-service/v1/capp/user/delHistorySearchAddress          # 乘客历史搜索地址删除 [v1]
+POST   /order-service/v1/capp/user/getHistorySearchAddress          # 乘客历史搜索地址查询 [v1]
+POST   /order-service/v1/capp/user/urgeMsg                          # 司乘沟通 [v1]
+POST   /v1/capp/order/cancel                                        # capp取消订单 [v1]
+POST   /v1/capp/order/clean                                         # 移除乘客和订单关联关系
+POST   /v1/capp/order/inflationCouponCheck                          # 乘客端膨胀券检查 [v1]
+GET    /v1/capp/user/getTripShareUrl                                # 乘客端获取分享链接 [v1]
+POST   /v3/capp/order/create                                        # capp一单多车型下单
+
+# --- 即时 v1 接口 ---
+GET    /readme                                                      # 文档说明
+POST   /v1/agent/invoice/create                                     # 渠道开票
+POST   /v1/agent/invoice/multi/create                               # 渠道开票（分城市）
+GET    /v1/agent/invoice/query                                      # 渠道查询发票
+POST   /v1/agent/invoice/resend                                     # 渠道重发发票
+POST   /v1/agent/invoice/void                                       # 渠道作废发票
+POST   /v1/agent/order/cancel                                       # 取消订单 [v1]
+POST   /v1/agent/order/cancel_fee                                   # 预取消（获取取消费）
+POST   /v1/agent/order/cancel_rule                                  # 取消规则
+POST   /v1/agent/order/create                                       # 创建订单-单车型
+GET    /v1/agent/order/detail                                       # 订单详情
+POST   /v1/agent/order/estimate                                     # 询价预估 [v1]
+POST   /v1/agent/order/many/create                                  # 创建订单-多车型 [v1]
+POST   /v1/agent/order/update                                       # 更新订单
+POST   /v1/agent/pay/notify                                         # 渠道支付
+POST   /v1/ai/order/cancel                                          # ai取消订单
+
+# --- 即时v2接口 ---
+POST   /v2/agent/order/estimate                                     # 询价预估V2 [v1]
+# --- 扶摇后台v1接口 ---
+POST   /admin/v1/outboundTime/add                                   # 新增出站时间配置
+POST   /admin/v1/outboundTime/del                                   # 删除出站时间配置
+POST   /admin/v1/outboundTime/edit                                  # 修改出站时间配置
+GET    /admin/v1/outboundTime/list                                  # 获取出站时间配置列表
+POST   /booking/v1/admin/budget/change/add                          # 预约惠享转经济-新增配置
+GET    /booking/v1/admin/budget/change/check                        # 预约惠享转经济-校验城市渠道是否开启
+POST   /booking/v1/admin/budget/change/del                          # 预约惠享转经济-删除配置
+POST   /booking/v1/admin/budget/change/edit                         # 预约惠享转经济-编辑配置
+GET    /booking/v1/admin/budget/change/list                         # 预约惠享转经济-配置列表
+GET    /booking/v1/admin/budget/change/operation/log                # 预约惠享转经济-操作记录
+GET    /booking/v1/admin/budget/change/show                         # 预约惠享转经济-查看配置
+POST   /booking/v1/admin/chargeback/add                             # 预约一口价退单-新增配置
+GET    /booking/v1/admin/chargeback/check                           # 预约一口价退单-查询城市渠道生效中配置
+POST   /booking/v1/admin/chargeback/edit                            # 预约一口价退单-编辑配置
+POST   /booking/v1/admin/chargeback/enabled                         # 预约一口价退单-生失效操作
+GET    /booking/v1/admin/chargeback/list                            # 预约一口价退单-配置列表
+GET    /booking/v1/admin/chargeback/operation/log                   # 预约一口价退单-操作记录
+GET    /booking/v1/admin/chargeback/show                            # 预约一口价退单-查看配置
+POST   /v1/admin/lowIpk/addConfig                                   # 极低IPK-添加配置
+GET    /v1/admin/lowIpk/configList                                  # 极低IPK-配置列表
+POST   /v1/admin/lowIpk/editConfig                                  # 极低IPK-编辑配置
+GET    /v1/admin/order/agent_user_info                              # 渠道乘客手机号获取用户id或订单号
+POST   /v1/admin/order/assist_charge                                # 开始计费
+POST   /v1/admin/order/cancel_order                                 # 取消订单
+POST   /v1/admin/order/confirm_bill                                 # 确认账单
+POST   /v1/admin/order/end_charge                                   # 结束计费（暂不做）
+POST   /v1/admin/order/end_charge_by_estimate                       # 按预估结束计费
+POST   /v1/admin/order/end_confirm_fee                              # 结束计费+确认账单
+POST   /v1/admin/order/forbid_close                                 # 强制关单
+POST   /v1/admin/order/inner_remark                                 # 修改内部备注
+GET    /v1/admin/order/passenger                                    # 获取真实手机号
+
+# --- 扶摇后台预约一口价接口 ---
+POST   /admin/v1/cancel_fee_conf/add                                # 一口价取消补偿费添加
+GET    /admin/v1/cancel_fee_conf/detail                             # 一口价取消补偿费查看
+POST   /admin/v1/cancel_fee_conf/edit                               # 一口价取消补偿费修改
+POST   /admin/v1/cancel_fee_conf/enabled                            # 一口价取消补偿费启禁用
+GET    /admin/v1/cancel_fee_conf/list                               # 一口价取消补偿费列表
+POST   /booking/v1/admin/address/update                             # 地址变更
+POST   /booking/v1/admin/agent_cancel                               # 向渠道退单
+POST   /booking/v1/admin/assign_vendor                              # 指派车队
+POST   /booking/v1/admin/cancel                                     # 取消订单
+GET    /booking/v1/admin/cancel_judge                               # 取消订单判则
+POST   /booking/v1/admin/channel_no/insert                          # 添加渠道订单号
+POST   /booking/v1/admin/channel_no/update                          # 修改渠道订单号
+POST   /booking/v1/admin/complete                                   # 完成订单
+GET    /booking/v1/admin/flight_info                                # 查看航班详情
+POST   /booking/v1/admin/flight_status/update                       # 开启/关闭航班更新状态
+POST   /booking/v1/admin/flight_time/sync                           # 同步航班时间
+POST   /booking/v1/admin/floor_amount/update                        # 修改低价
+POST   /booking/v1/admin/order_remark                               # 修改乘客/内部备注
+POST   /booking/v1/admin/passenger/update                           # 修改乘客信息
+POST   /booking/v1/admin/push_order                                 # 发单
+POST   /booking/v1/admin/reassign                                   # 改派和指派
+GET    /booking/v1/admin/reassign_info                              # 获取改派标签及改派是否有责
+POST   /booking/v1/admin/send_sms                                   # 发送短信
+POST   /booking/v1/admin/use_time/update                            # 修改用车时间
+POST   /booking/v1/admin/virtual_assign                             # 虚拟派
+
+# --- 拆单模块 ---
+POST   /v1/spilt/apply                                              # 生成订单号
+POST   /v1/spilt/bind                                               # 绑定主订单
+GET    /v1/spilt/binding                                            # 获取订单关系
+GET    /v1/spilt/child_list                                         # 子订单列表
+
+# --- 智驾专用 ---
+POST   /v1/capp/autoPilot/orderDetail                               # 订单详情
+POST   /v1/capp/autoPilot/smartDrivingEstimate                      # 智驾询价预估 [v1]
+POST   /v1/capp/order/carUnlock                                     # 车门解锁 [v1]
+POST   /v1/capp/order/getOperateAreasByCityID                       # 根据城市ID获取智驾运营区域
+POST   /v1/capp/order/isOperate                                     # 是否运营[区域、时间]
+POST   /v1/capp/order/startDriving                                  # 【金葵花】开始行程
+POST   /v1/ponypilot/sync/poi                                       # 同步上车点poi
+
+# --- 自动处理订单相关接口 ---
+POST   /v1/auto/order/arrive_end                                    # 协助到达目的地
+POST   /v1/auto/order/confirm_bill                                  # 协助确认账单
+
+# --- 预约一口价接口 ---
+GET    /order-service/v1/booking/outboundTime                       # 获取城市安全时间配置
+GET    /v1/booking/order/delay_use_time                             # 订单延迟用车时间
+GET    /v1/booking/order/latest_payment_rule                        # 预约最晚支付时间规则
+POST   /v1/booking/order/updateUseTimeFlight                        # 更新用车时间&航班信息
+GET    /v1/booking/reassign/responsibility                          # 订单改派判责
+
+# --- 预约实时计价接口 ---
+POST   /v1/bkpostpaid/admin/change_addr                             # 后台修改上下车地址
+POST   /v1/bkpostpaid/admin/change_usetime                          # 后台修改用车时间
+POST   /v1/bkpostpaid/admin/close                                   # 后台关闭订单
+POST   /v1/bkpostpaid/admin/complete                                # 后台完成订单
+POST   /v1/bkpostpaid/admin/confirm_bill                            # 确认账单
+POST   /v1/bkpostpaid/admin/order_back                              # 渠道退单
+POST   /v1/bkpostpaid/admin/order_remark                            # 后台修改乘客备注、添加内部备注
+POST   /v1/bkpostpaid/admin/work/close                              # 工单关闭订单
+POST   /v1/bkpostpaid/driver/complete                               # 重推账单
+POST   /v1/bkpostpaid/push                                          # 手动发单
+POST   /v1/bkpostpaid/reassign                                      # 订单改派
+POST   /v1/bkpostpaid/reassign_fee                                  # 改派费用查询
+POST   /v1/bkpostpaid/work/reassign                                 # 工单改派
+
+
+# ==================== passenger-service (26 个接口) ====================
+
+# --- admin ---
+POST   /admin/v1/passengerService/channelApi/action                 # api发券-渠道操作
+POST   /admin/v1/passengerService/channelApi/add                    # api发券-渠道创建
+GET    /admin/v1/passengerService/channelApi/detail                 # api发券-渠道详情
+GET    /admin/v1/passengerService/channelApi/list                   # api发券-渠道列表
+POST   /admin/v1/passengerService/wxWorkAi/configTimeAdd            # 企微AI-时间配置：业务节点时间配置创建
+GET    /admin/v1/passengerService/wxWorkAi/configTimeList           # 企微AI-时间配置：业务节点时间配置列表
+POST   /admin/v1/passengerService/wxWorkAi/configTimeUpdate         # 企微AI-时间配置：业务节点时间配置更新
+POST   /admin/v1/passengerService/wxWorkAi/messageAdd               # 企微AI-推送文案配置创建
+GET    /admin/v1/passengerService/wxWorkAi/messageList              # 企微AI-推送文案配置列表
+POST   /admin/v1/passengerService/wxWorkAi/messageUpdate            # 企微AI-推送文案配置更新
+GET    /admin/v1/passengerService/wxWorkAi/robot                    # 企微AI-机器人配置企微坐席总开关查询
+GET    /admin/v1/passengerService/wxWorkAi/robotList                # 企微AI-机器人配置列表
+POST   /admin/v1/passengerService/wxWorkAi/robotSet                 # 企微AI-机器人配置企微坐席总开关
+POST   /admin/v1/passengerService/wxWorkAi/robotUpdate              # 企微AI-机器人配置企微坐席上下线
+GET    /admin/v1/passengerService/wxWorkAi/workingTime              # 企微AI-时间配置：工作时间
+POST   /admin/v1/passengerService/wxWorkAi/workingTimeUpdate        # 企微AI-时间配置：工作时间更新
+
+# --- 亿通行 ---
+POST   /service/yitongxing/redenvelope/grant                        # 亿通行红包发放
+GET    /service/yitongxing/redenvelope/grant/status                 # 亿通行红包发放状态查询
+
+# --- 企微 ---
+POST   /service/im/message/receive                                  # 鲸域会话回调
+POST   /service/im/session/finish                                   # 手动结束会话
+GET    /service/im/session/list                                     # 企微会话列表
+POST   /service/im/session/toManual                                 # 会话人工介入
+GET    /service/im/task/interval                                    # im轮询任务
+
+# --- 公共分类 ---
+GET    /service/channel/fetch                                       # 渠道配置获取
+POST   /service/dingtalk/oa/create                                  # 发起oa审批
+GET    /service/dingtalk/oa/detail                                  # oa审批详情
+
+
