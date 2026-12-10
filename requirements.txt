@@ -1,0 +1,14 @@
+# ===== 微信小程序 UI 自动化测试框架 =====
+# 纯传统测试框架，无 AI 依赖
+
+# === 基础层 ===
+# miniprogram-automator 是 Node.js 包，通过 bridge/ 目录的 npm 管理
+# Python 端通过 subprocess + JSONL 协议与 Node.js 桥接脚本通信
+
+# === 工具库 ===
+Pillow>=10.0.0         # 截图处理（备用，当前框架直接使用 automator 截图）
+pyyaml>=6.0            # 配置文件解析
+loguru>=0.7.0          # 结构化日志
+rich>=13.0.0           # 终端美化输出
+pydantic>=2.0.0        # 数据模型校验
+python-dotenv>=1.0.0   # 环境变量加载

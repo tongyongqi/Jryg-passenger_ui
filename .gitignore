@@ -1,0 +1,47 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# 虚拟环境
+.venv/
+venv/
+env/
+
+# Node.js
+node_modules/
+bridge/node_modules/
+
+# 环境变量
+.env
+.env.*
+!.env.example
+
+# 日志与缓存
+*.log
+logs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.cache/
+.coverage*
+htmlcov/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# 截图与报告（运行时生成）
+screenshots/
+reports/
+
+# macOS
+.DS_Store
+
+# CodeBuddy
+.codebuddy/

@@ -1,0 +1,100 @@
+{
+  "name": "微信授权登录页冒烟检查（不执行登录）",
+  "description": "适配 pages/userLogin/index：检查登录页、协议入口并保存截图；不点击授权或登录按钮，不发送短信，不验证登录成功。",
+  "start_page": "/pages/index/index",
+  "ensure_privacy_consent": true,
+  "cases": [
+    {
+      "case_id": "login-ui-001",
+      "title": "登录页与登录入口展示",
+      "description": "进入真实的微信授权登录页，检查页面根节点及当前分支的登录入口，不触发授权。",
+      "priority": "P1",
+      "tags": ["登录页", "冒烟", "无授权"],
+      "steps": [
+        {
+          "title": "进入微信授权登录页",
+          "type": "action",
+          "action": "navigate",
+          "value": "/pages/userLogin/index"
+        },
+        {
+          "title": "验证实际登录页路由",
+          "type": "assertion",
+          "assertion": "page_path",
+          "expected": "pages/userLogin/index",
+          "operator": "=="
+        },
+        {
+          "title": "等待登录页渲染",
+          "type": "assertion",
+          "assertion": "element_visible",
+          "selector": ".wrap"
+        },
+        {
+          "title": "验证授权或已识别用户登录入口存在",
+          "type": "assertion",
+          "assertion": "element_visible",
+          "selector": ".ali_login, .wx_userlogin .wx_login"
+        }
+      ]
+    },
+    {
+      "case_id": "login-ui-002",
+      "title": "登录协议入口展示",
+      "description": "检查协议区域和两个协议链接的渲染，不勾选协议、不触发登录。",
+      "priority": "P2",
+      "tags": ["登录页", "协议", "冒烟"],
+      "steps": [
+        {
+          "title": "确认仍在登录页",
+          "type": "assertion",
+          "assertion": "page_path",
+          "expected": "pages/userLogin/index",
+          "operator": "=="
+        },
+        {
+          "title": "验证协议区域可见",
+          "type": "assertion",
+          "assertion": "element_visible",
+          "selector": ".ali_bottom"
+        },
+        {
+          "title": "验证用户协议与隐私政策两个入口",
+          "type": "assertion",
+          "assertion": "element_count",
+          "selector": ".ali_bottom .text_u",
+          "expected": "2",
+          "operator": "=="
+        }
+      ]
+    },
+    {
+      "case_id": "login-ui-003",
+      "title": "保存登录页截图",
+      "description": "只保存截图供人工检查，不把截图保存成功作为布局或登录成功的判定。",
+      "priority": "P2",
+      "tags": ["登录页", "截图"],
+      "steps": [
+        {
+          "title": "确认截图页面为登录页",
+          "type": "assertion",
+          "assertion": "page_path",
+          "expected": "pages/userLogin/index",
+          "operator": "=="
+        },
+        {
+          "title": "确认页面根节点存在",
+          "type": "assertion",
+          "assertion": "element_exists",
+          "selector": ".wrap"
+        },
+        {
+          "title": "保存登录页截图供人工检查",
+          "type": "assertion",
+          "assertion": "screenshot",
+          "value": "login_page_layout.png"
+        }
+      ]
+    }
+  ]
+}

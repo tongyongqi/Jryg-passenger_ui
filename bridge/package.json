@@ -1,0 +1,9 @@
+{
+  "name": "miniprogram-automator-bridge",
+  "version": "1.0.0",
+  "description": "Node.js bridge for Python to call miniprogram-automator",
+  "private": true,
+  "dependencies": {
+    "miniprogram-automator": "^0.13.0"
+  }
+}
