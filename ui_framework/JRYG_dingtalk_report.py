@@ -189,6 +189,7 @@ def notify_batch(summary_file):
     except OSError:
         print("[钉钉报告] 无法保存通知去重标记，停止发送，不影响订单结果。", flush=True)
         return {"status": "unconfirmed", "error_type": "OSError"}
+    result = {"status": "unconfirmed", "error_type": "InterruptedBeforeSend"}
     if os.environ.get("HK_IOS_DINGTALK_ENABLED", "1").strip().lower() in ("0", "false", "no", "off"):
         result = {"status": "disabled"}
     else:
