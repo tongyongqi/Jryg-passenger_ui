@@ -107,6 +107,10 @@ def departure_notice_page(fault=None):
         button.set("visible", "false")
     elif fault == "cancel":
         button.set("label", "確認取消")
+    elif fault == "without_toll":
+        body.set("label", "・本訂單須依照指定路線行駛，現階段不支持修改目的地。\n・行程途中如中途落車，仍須收取全程費用。")
+    elif fault == "partial_terms":
+        body.set("label", "指定路線，請確認支付全程費用。")
     elif fault == "payment":
         body.set("label", "確認支付並呼叫")
     elif fault == "different_dialog":
@@ -132,16 +136,17 @@ def test_departure_notice_is_not_ready_until_underlying_driver_fields_are_visibl
 
 
 @pytest.mark.parametrize("fault", ["other_app", "hidden_parent", "disabled", "hidden", "cancel", "payment",
-                                 "different_dialog", "multiple", "outside", "invalid_bounds",
+                                 "different_dialog", "partial_terms", "multiple", "outside", "invalid_bounds",
                                  "nonfinite", "zero_size"])
 def test_only_known_unique_visible_departure_notice_is_actionable(fault):
     assert departure_notice_page(fault).departure_notice_button is None
 
 
-def test_driver_view_closes_notice_once_and_reads_visible_card_again():
+@pytest.mark.parametrize("variant", [None, "without_toll"])
+def test_driver_view_closes_notice_once_and_reads_visible_card_again(variant):
     instance = orders.TestOrderBase()
     monitor = Mock()
-    notice = departure_notice_page()
+    notice = departure_notice_page(variant)
     ready = driver_page("R8419 · 紅色", "測師傅")
     monitor.last_page, monitor.request_timeout = None, 3
     monitor.inspect.side_effect = [notice, notice, ready]

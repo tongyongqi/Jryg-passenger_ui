@@ -45,18 +45,23 @@ def sandbox(tmp_path, monkeypatch):
     return tmp_path
 
 
-def final_summary(path, status="failed", exit_code=1):
-    value = {"exit_code": exit_code, "cases": [{"case": next(iter(report.CASE_LABELS)),
-             "status": status, "exit_code": exit_code, "order_no": "offline-order"}]}
+def final_summary(path, status="failed", exit_code=1, cases=None):
+    cases = list(report.CASE_LABELS) if cases is None else cases
+    rows = [{"case": case, "status": status, "exit_code": exit_code, "order_no": f"offline-{i}"}
+            for i, case in enumerate(cases)]
+    value = {"exit_code": exit_code, "cases": rows}
     path.write_text(json.dumps(value))
     return path
 
 
+@pytest.mark.parametrize("scheduled_run", [False, True])
 @pytest.mark.parametrize("status,exit_code", [("passed", 0), ("failed", 1), ("interrupted", 143)])
-def test_final_outcomes_each_notify_once(tmp_path, monkeypatch, status, exit_code):
+def test_final_outcomes_each_notify_once(tmp_path, monkeypatch, scheduled_run, status, exit_code):
     path = final_summary(tmp_path / "batch_result.json", status, exit_code)
-    marker = tmp_path / "notification.json"
-    monkeypatch.setenv("HK_IOS_SCHEDULE_NOTIFICATION_MARKER", str(marker))
+    marker = tmp_path / "dingtalk_result.json"
+    if scheduled_run:
+        marker = tmp_path / "notification.json"
+        monkeypatch.setenv("HK_IOS_SCHEDULE_NOTIFICATION_MARKER", str(marker))
     assert report.notify_batch(path)["status"] == "sent"
     assert report.notify_batch(path) == {"status": "skipped", "reason": "already_processed"}
     report.send_report.assert_called_once_with(path)
@@ -143,19 +148,24 @@ def test_running_retry_never_notifies_as_final(tmp_path, monkeypatch, exit_code)
     report.send_report.assert_not_called()
 
 
-@pytest.mark.parametrize("enabled", [None, "1", "0"])
+@pytest.mark.parametrize("scheduled_run", [False, True])
 @pytest.mark.parametrize("status,exit_code", [("passed", 0), ("failed", 1), ("interrupted", 143)])
-def test_manual_execution_never_sends_even_if_enabled(tmp_path, monkeypatch, capsys, enabled, status, exit_code):
-    if enabled is not None:
-        monkeypatch.setenv("HK_IOS_DINGTALK_ENABLED", enabled)
-    path = final_summary(tmp_path / "batch_result.json", status, exit_code)
-    expected = {"status": "disabled", "reason": "manual_execution"}
+@pytest.mark.parametrize("cases", [list(report.CASE_LABELS)[:1], list(report.CASE_LABELS)[:3],
+                                   [next(iter(report.CASE_LABELS))] * 5, list(report.CASE_LABELS)[:-1] + ["other.py"]])
+def test_partial_or_wrong_suite_never_sends(tmp_path, monkeypatch, capsys, scheduled_run, status, exit_code, cases):
+    marker = tmp_path / "notification.json"
+    if scheduled_run:
+        monkeypatch.setenv("HK_IOS_SCHEDULE_NOTIFICATION_MARKER", str(marker))
+    path = final_summary(tmp_path / "batch_result.json", status, exit_code, cases=cases)
+    expected = {"status": "skipped", "reason": "not_full_suite"}
     assert report.notify_batch(path) == expected
     assert json.loads(path.with_name("dingtalk_result.json").read_text()) == expected
     report.send_report.assert_not_called()
     report.robot_credentials.assert_not_called()
     report.requests.Session.assert_not_called()
-    assert "手动运行不发送，仅定时任务发送" in capsys.readouterr().out
+    assert "非完整五例" in capsys.readouterr().out
+    if scheduled_run:
+        assert json.loads(marker.read_text()) == expected
 
 
 def test_manual_parent_batch_does_not_send_success_report(tmp_path, monkeypatch):
@@ -171,11 +181,47 @@ def test_manual_parent_batch_does_not_send_success_report(tmp_path, monkeypatch)
 
     assert runner.run_batch(["case.py"], [], run_case=run_case, report_dir=tmp_path) == 0
     saved = next(tmp_path.glob("batches/*/dingtalk_result.json"))
-    assert json.loads(saved.read_text()) == {"status": "disabled", "reason": "manual_execution"}
+    assert json.loads(saved.read_text()) == {"status": "skipped", "reason": "not_full_suite"}
     assert runner.os.environ["HK_IOS_DINGTALK_ENABLED"] == "1"
     assert "HK_IOS_SCHEDULE_NOTIFICATION_MARKER" not in runner.os.environ
     report.send_report.assert_not_called()
     report.robot_credentials.assert_not_called()
+
+
+def test_single_bankcard_scheduled_command_and_silent_fallback(tmp_path, monkeypatch):
+    import JRYG_run_six_scenarios_ios as entry
+    from runners import JRYG_run_main_ios as runner
+    from ui_framework import JRYG_api_catalog as catalog
+    from ui_framework import JRYG_config as config
+
+    monkeypatch.setenv("HK_IOS_SCHEDULE_SCOPE", "charter-bankcard-only")
+    child = Mock()
+    child.wait.return_value = child.poll.return_value = 0
+    popen = Mock(return_value=child)
+    monkeypatch.setattr(scheduled.subprocess, "Popen", popen)
+    marker = tmp_path / "once-1240" / "notification.json"
+    assert scheduled.execute_batch(marker) == 0
+    command = popen.call_args.args[0]
+    assert command == [str(scheduled.PYTHON), str(scheduled.ENTRY), "--charter-bankcard-only"]
+    assert popen.call_args.kwargs["env"]["HK_IOS_SCHEDULE_NOTIFICATION_MARKER"] == str(marker)
+    assert popen.call_args.kwargs["env"]["HK_IOS_DINGTALK_ENABLED"] == "1"
+    run = Mock(return_value=0)
+    monkeypatch.setattr(runner, "run_batch", run)
+    monkeypatch.setattr(catalog, "load_config", lambda ns: {"namespace": ns})
+    monkeypatch.setitem(config.SETTINGS, "driver_api", {"base_url": "http://driver-test.sunlightmobility.hk"})
+    monkeypatch.setattr(entry.sys, "platform", "darwin")
+    assert entry.main(command[2:]) == 0
+    case = "JRYG_test_ios_charter_bankcard_order.py"
+    run.assert_called_once_with([str(scheduled.PROJECT / "cases" / case)], [], platform="ios", api_config={"namespace": "test"})
+    assert entry.main(command[2:] + ["--batch"]) == 2
+    assert run.call_count == 1
+    monkeypatch.setattr(scheduled, "REPORT_DIR", tmp_path)
+    when = datetime(2026, 12, 10, 12, 40)
+    scheduled.notify_schedule_failure("entry_missing", when)
+    summary = json.loads(scheduled.notification_marker(when).with_name("batch_result.json").read_text())
+    assert summary["cases"] == [{"case": case, "status": "not_run"}]
+    assert json.loads(scheduled.notification_marker(when).read_text())["reason"] == "not_full_suite"
+    report.send_report.assert_not_called()
 
 
 @pytest.mark.parametrize("explicit_marker", [False, True])

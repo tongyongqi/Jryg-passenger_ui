@@ -100,7 +100,10 @@ class IOSPage:
             texts = [child.get(key, "") for child in parent.iter() if available(child)
                      for key in ("label", "name", "value")]
             if "溫馨提示" not in texts or not any(
-                    all(word in text for word in ("隧道費", "指定路線", "全程費用")) for text in texts):
+                    all(word in text for word in ("隧道費", "指定路線", "全程費用"))
+                    or "".join(text.split()) == ("・本訂單須依照指定路線行駛，現階段不支持修改目的地。"
+                                                 "・行程途中如中途落車，仍須收取全程費用。")
+                    for text in texts):
                 continue
             try:
                 x, y, width, height = (float(node.get(key)) for key in ("x", "y", "width", "height"))

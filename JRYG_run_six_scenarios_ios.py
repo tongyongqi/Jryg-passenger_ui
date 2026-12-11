@@ -25,6 +25,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 2
 
     args = list(sys.argv[1:] if argv is None else argv)
+    if "--charter-bankcard-only" in args:
+        if args != ["--charter-bankcard-only"]:
+            print("银行卡单例模式不能与其他场景或参数组合。", file=sys.stderr)
+            return 2
+        from runners.JRYG_run_main_ios import run_batch
+        from ui_framework.JRYG_api_catalog import load_config
+        from ui_framework.JRYG_config import SETTINGS
+        from urllib.parse import urlparse
+
+        cfg = load_config("test")
+        if cfg.get("namespace") != "test" or urlparse(SETTINGS["driver_api"]["base_url"]).hostname != "driver-test.sunlightmobility.hk":
+            print("未确认香港 test 环境，停止单例执行。", file=sys.stderr)
+            return 2
+        case = project / "cases" / "JRYG_test_ios_charter_bankcard_order.py"
+        return run_batch([str(case.resolve(strict=True))], [], platform="ios", api_config=cfg)
     retry_failed = "--retry-failed" in args
     if retry_failed:
         print("香港乘客端iOS：只跑上次批次失败的场景", flush=True)

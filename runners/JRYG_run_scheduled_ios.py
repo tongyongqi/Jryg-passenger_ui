@@ -116,8 +116,10 @@ def notify_schedule_failure(reason_code, scheduled_at=None):
     try:
         from ui_framework.JRYG_dingtalk_report import CASE_LABELS, notify_batch
         marker.parent.mkdir(parents=True, exist_ok=True)
+        cases = (["JRYG_test_ios_charter_bankcard_order.py"]
+                 if os.environ.get("HK_IOS_SCHEDULE_SCOPE") == "charter-bankcard-only" else CASE_LABELS)
         summary = {"exit_code": 2, "startup_failure": True, "reason_code": reason_code,
-                   "cases": [{"case": case, "status": "not_run"} for case in CASE_LABELS]}
+                   "cases": [{"case": case, "status": "not_run"} for case in cases]}
         path = marker.with_name("batch_result.json")
         path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
         os.environ["HK_IOS_SCHEDULE_NOTIFICATION_MARKER"] = str(marker)
@@ -143,8 +145,12 @@ def execute_batch(notification_marker=None):
         str(PYTHON.parent), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin",
         "/usr/sbin", "/sbin", *environment.get("PATH", "").split(":"),
     ]))
-    child = subprocess.Popen([str(PYTHON), str(ENTRY)], cwd=str(PROJECT), env=environment,
-                             start_new_session=True)
+    command = [str(PYTHON), str(ENTRY)]
+    if environment.get("HK_IOS_SCHEDULE_SCOPE") == "charter-bankcard-only":
+        command.append("--charter-bankcard-only")
+    elif environment.get("HK_IOS_SCHEDULE_SCOPE") is not None:
+        raise ValueError("未知的定时执行范围，不启动订单")
+    child = subprocess.Popen(command, cwd=str(PROJECT), env=environment, start_new_session=True)
     previous = {}
 
     def forward(signum, _frame):
@@ -258,8 +264,9 @@ def run_scheduled(scheduled_at=None):
                 record["scheduled_at"] = scheduled_at.isoformat(timespec="minutes")
             state_file.parent.mkdir(parents=True, exist_ok=True)
             state_file.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
-            log("已申请点亮显示器及运行期防休眠；屏幕已解锁，准备启动六场景")
-            log("启动香港iOS六场景；沿用批次锁、iPhone解锁、安全准备单次重试、最终失败记录后继续与钉钉报告")
+            scope = ("包車價的士＋银行卡预付（单例）" if os.environ.get("HK_IOS_SCHEDULE_SCOPE") == "charter-bankcard-only"
+                     else "常规批次")
+            log(f"准备启动香港 iOS {scope}；沿用批次锁、支付核验及钉钉报告")
             try:
                 exit_code = execute_batch(notification_marker=marker)
             except Exception as exc:
@@ -284,10 +291,13 @@ def main(argv=None):
         return 2
     try:
         if args.run:
+            if args.scheduled_at is None and "HK_IOS_DAILY_AT" in os.environ:
+                # 按日期和时刻去重：改点当天不复用旧时刻的执行记录或群通知。
+                args.scheduled_at = parse_scheduled_at(f"{datetime.now():%Y-%m-%d}T{os.environ['HK_IOS_DAILY_AT']}")
             return run_scheduled(args.scheduled_at)
         state = mac_state()
         log("只读检查：" + json.dumps(state, ensure_ascii=False))
-        log("休眠中的电脑无法执行此脚本；需提前设置每日05:55的pmset唤醒，解锁脚本会自动解除屏幕锁定")
+        log("休眠中的电脑无法执行此脚本；请核对pmset提前唤醒计划，并保持Mac已登录解锁")
         log("未执行订单，未唤醒显示器，未启用定时任务")
         return 0
     except Exception as exc:

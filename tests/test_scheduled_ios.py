@@ -236,6 +236,26 @@ def test_once_cli_only_runs_today_once_and_daily_remains_six(sandbox, monkeypatc
     assert scheduled.execute_batch.call_count == 2
 
 
+def test_rescheduled_daily_uses_its_own_slot_today_and_tomorrow(sandbox, monkeypatch):
+    job = plistlib.loads(Path(scheduled.__file__).with_name("com.jryg.hk-ios.daily.plist").read_bytes())
+    for k, v in job["EnvironmentVariables"].items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(scheduled.sys, "platform", "darwin")
+    assert "HK_IOS_SCHEDULE_SCOPE" not in job["EnvironmentVariables"]  # 默认批次：包车两例、打表三例
+    assert job["EnvironmentVariables"]["HK_IOS_DINGTALK_ENABLED"] == "1"
+    for day in (10, 11):
+        sandbox.now = datetime(2026, 12, day, 14, 14, 59)
+        old = scheduled.notification_marker()
+        old.parent.mkdir(parents=True, exist_ok=True)
+        old.write_text('{}')
+        assert scheduled.main(["--run"]) == 0
+        assert scheduled.execute_batch.call_count == day - 10
+        sandbox.now = datetime(2026, 12, day, 14, 15)
+        assert scheduled.main(["--run"]) == scheduled.main(["--run"]) == 0
+        assert scheduled.execute_batch.call_count == day - 9
+        assert scheduled.execute_batch.call_args.kwargs["notification_marker"] == scheduled.notification_marker(sandbox.now)
+
+
 def test_once_preparation_past_window_does_not_start(sandbox):
     sandbox.now = datetime(2026, 12, 4, 10, 30)
 
@@ -366,7 +386,7 @@ def test_launchd_manifest_no_immediate_run_or_failure_restart():
     path = Path(scheduled.__file__).with_name("com.jryg.hk-ios.daily.plist")
     job = plistlib.loads(path.read_bytes())
     assert job["Label"] == scheduled.LABEL
-    assert job["StartCalendarInterval"] == {"Hour": 6, "Minute": 0}
+    assert job["StartCalendarInterval"] == {"Hour": 14, "Minute": 15}
     assert job["RunAtLoad"] is False
     assert job["KeepAlive"] is False
     assert job["LimitLoadToSessionType"] == "Aqua"
@@ -388,7 +408,7 @@ def test_installer_update_guards_and_backup_precede_reload():
     assert 'plutil -extract StartCalendarInterval.Minute raw' in source
     assert 'CURRENT >= START && CURRENT < START + 10' in source
     assert source.count('outside_start_windows || exit 2') == 2
-    assert 'WAKE_TIME="05:55"' in source
+    assert 'WAKE_TIME="14:10"' in source
     assert '/usr/bin/sudo -n "$WAKE_HELPER" "$WAKE_TIME"' in source
     assert '/usr/bin/sudo /usr/bin/pmset' not in source
     assert 'osascript' not in source
@@ -440,7 +460,7 @@ def test_wake_guard_manifest_covers_prelaunch_gap_without_business():
     path = Path(scheduled.__file__).with_name("com.jryg.hk-ios.wake-guard.plist")
     job = plistlib.loads(path.read_bytes())
     assert job["Label"] == "com.jryg.hk-ios.wake-guard"
-    assert job["StartCalendarInterval"] == {"Hour": 5, "Minute": 55}
+    assert job["StartCalendarInterval"] == {"Hour": 14, "Minute": 10}
     assert job["ProgramArguments"] == ["/usr/bin/caffeinate", "-i", "-s", "-u", "-t", "900"]
     assert job["RunAtLoad"] is False and job["KeepAlive"] is False
     assert job["LimitLoadToSessionType"] == "Aqua"
@@ -448,7 +468,7 @@ def test_wake_guard_manifest_covers_prelaunch_gap_without_business():
     assert job["StandardErrorPath"] == str(scheduled.LOG_DIR / "wake-guard-error.log")
     assert "--run" not in job["ProgramArguments"]
     daily = plistlib.loads(path.with_name("com.jryg.hk-ios.daily.plist").read_bytes())
-    assert daily["StartCalendarInterval"] == {"Hour": 6, "Minute": 0}
+    assert daily["StartCalendarInterval"] == {"Hour": 14, "Minute": 15}
 
 
 def test_wake_guard_installer_is_integrated_and_never_starts_business():
@@ -457,7 +477,7 @@ def test_wake_guard_installer_is_integrated_and_never_starts_business():
     assert '/bin/bash "$PROJECT/runners/JRYG_install_wake_guard_ios.sh" --check' in source
     assert '/bin/bash "$PROJECT/runners/JRYG_install_wake_guard_ios.sh" "$MODE"' in source
     guard = path.with_name("JRYG_install_wake_guard_ios.sh").read_text()
-    assert 'CURRENT >= 355 && CURRENT < 370' in guard
+    assert 'CURRENT >= START && CURRENT < START + 15' in guard
     assert 'outside_guard_window || exit 2' in guard
     assert '-L "$DESTINATION"' in guard
     assert '/bin/cp -p "$DESTINATION" "$BACKUP"' in guard

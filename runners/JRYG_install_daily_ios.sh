@@ -25,7 +25,7 @@ fi
 "$PYTHON" "$PROJECT/runners/JRYG_run_scheduled_ios.py"
 
 if [[ "$MODE" == "--check" ]]; then
-    echo "每日计划：05:55系统唤醒并防休眠15分钟；06:00执行香港iOS批量场景。"
+    echo "每日计划：14:10系统唤醒并防休眠15分钟；14:15执行香港iOS五个用例（包车两例、打表三例）。"
     echo "当前只读检查，未安装任务、未设置唤醒、未执行订单。"
     echo "使用--install首次启用，--update备份并更新；专用唤醒程序只需一次授权，不保存管理员密码。"
     exit 0
@@ -72,10 +72,10 @@ else
     fi
 fi
 WAKE_HELPER="/Library/PrivilegedHelperTools/com.jryg.hk-ios.set-wake"
-WAKE_TIME="05:55"
+WAKE_TIME="14:10"
 SCHEDULE=$(/usr/bin/pmset -g sched)
-if printf '%s\n' "$SCHEDULE" | /usr/bin/grep -qi 'wake at 5:55AM every day'; then
-    echo "系统已有每天05:55唤醒计划，复用配置，不申请管理员授权。"
+if printf '%s\n' "$SCHEDULE" | /usr/bin/grep -qi 'wake at 2:10PM every day'; then
+    echo "系统已有每天14:10唤醒计划，复用配置，不申请管理员授权。"
 else
     if [[ ! -f "$WAKE_HELPER" || -L "$WAKE_HELPER" || "$(/usr/bin/stat -f %u "$WAKE_HELPER")" != 0 ]]; then
         echo "请先运行bash runners/JRYG_authorize_daily_wake.sh --install完成一次性专用授权。"
@@ -117,5 +117,5 @@ if ! /bin/launchctl bootstrap "$DOMAIN" "$DESTINATION"; then
     exit 2
 fi
 /usr/bin/pmset -g sched
-echo "已启用每日06:00任务；加载时不立即下单，也不补跑06:10之后的旧任务。"
+echo "已启用每日14:15任务；加载时不立即下单，也不补跑14:25之后的旧任务。"
 echo "日志：$PROJECT/logs/scheduled/daily.log"

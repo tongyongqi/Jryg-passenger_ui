@@ -36,7 +36,7 @@ driver_api:
     latitude: 22.205219
     longitude: 114.265569
 
-# 钉钉报告开关：true 仅定时任务发送，手动运行不发送；false 完全关闭
+# 钉钉报告开关：true 手动或定时运行完整五例时发送最终摘要，单例不发；false 完全关闭
 dingtalk:
   enabled: true
 

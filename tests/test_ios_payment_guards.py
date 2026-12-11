@@ -648,6 +648,77 @@ def test_recorded_bank_pay_final_live_recheck_still_required(recorded_bank_ui, f
     ui.client.click.assert_not_called()
 
 
+def scrolled_holder_pages():
+    anchor = recorded_bank_page()
+    shell = node(anchor, "Other")
+    outer = anchor[0]
+    anchor.remove(outer)
+    shell.append(outer)
+    for n in anchor.iter("XCUIElementTypeStaticText"):
+        if n.get("label") in ("付款方式", "銀行卡"):
+            n.attrib.update(x="16", y="300" if n.get("label") == "付款方式" else "370", width="64", height="16")
+    root = ET.fromstring(ET.tostring(anchor))
+    focus_bank_page(root, (3,))
+    # 键盘出现后，WebView 外多一个原生兄弟；WebView 内仅整体滚动。
+    root.insert(0, ET.Element("XCUIElementTypeOther", visible="true", enabled="true"))
+    title = next(n for n in root.iter("XCUIElementTypeStaticText") if n.get("label") == "付款方式")
+    title.set("visible", "false")
+    title.set("y", "-1")
+    card = next(n for n in root.iter("XCUIElementTypeStaticText") if n.get("label") == "銀行卡")
+    card.set("y", "69")
+    return anchor, root, title, card
+
+
+def test_scrolled_holder_uses_same_webview_without_authorizing_payment():
+    anchor, root, _, _ = scrolled_holder_pages()
+    labels = payment.BANK_CARD_FIELD_LABELS[3]
+    field = payment.anchored_bank_field(root, labels, anchor)
+    assert field is list(root.iter("XCUIElementTypeTextField"))[3]
+    ui = iOSBase()
+    ui._ios_get_source_xml = Mock(return_value=ET.tostring(root, encoding="unicode"))
+    element = Mock(displayed=True, enabled=True, id="same-holder")
+    ui.client = Mock(return_value=Mock(find_elements=Mock(return_value=[element])))
+    original_xpath = payment.payment_node_xpath(anchor, payment.labelled_bank_field(anchor, labels))
+    assert ui._ios_wait_bank_field_focus("offline", labels, anchor, original_xpath, element.id) is element
+    assert ui._ios_get_source_xml.call_count == 2
+    assert ui._bank_focus_state["stable_reads"] == 2
+    element.tap.assert_not_called()
+    element.set_text.assert_not_called()
+    with pytest.raises(RuntimeError):
+        payment.bank_submit_button(root)
+
+
+@pytest.mark.parametrize("fault", ["no_keyboard", "hidden_in_view", "missing_title", "duplicate_title", "card_hidden",
+                                  "different_scroll", "field_duplicate", "amount_changed", "web_replaced", "other_role"])
+def test_scrolled_holder_requires_unique_anchored_evidence(fault):
+    anchor, root, title, card = scrolled_holder_pages()
+    parents = {c: n for n in root.iter() for c in n}
+    role = 3
+    if fault == "no_keyboard":
+        next(root.iter("XCUIElementTypeKeyboard")).set("visible", "false")
+    elif fault == "hidden_in_view":
+        title.set("y", "100")
+    elif fault == "missing_title":
+        parents[title].remove(title)
+    elif fault == "duplicate_title":
+        parents[title].append(ET.fromstring(ET.tostring(title)))
+    elif fault == "card_hidden":
+        card.set("visible", "false")
+    elif fault == "different_scroll":
+        card.set("y", "225")
+    elif fault == "field_duplicate":
+        field = list(root.iter("XCUIElementTypeTextField"))[-1]
+        parents[field].append(ET.fromstring(ET.tostring(field)))
+    elif fault == "amount_changed":
+        next(n for n in root.iter("XCUIElementTypeButton") if payment.bank_button_amount(n)).set("label", "請支付 HK$ 6.00")
+    elif fault == "web_replaced":
+        root.append(ET.fromstring(ET.tostring(next(root.iter("XCUIElementTypeWebView")))))
+    else:
+        role = 0
+    with pytest.raises(RuntimeError):
+        payment.anchored_bank_field(root, payment.BANK_CARD_FIELD_LABELS[role], anchor)
+
+
 @pytest.mark.parametrize("role", range(4))
 def test_focused_bank_field_uses_unique_floating_label_and_anchor_without_enabling_payment(role):
     anchor = recorded_bank_page()
@@ -1431,6 +1502,71 @@ def native_home_xml():
     root = ET.Element("XCUIElementTypeApplication", bundleId=PASSENGER_BUNDLE_ID)
     node(root, "StaticText", "想去哪裡？")
     return ET.tostring(root, encoding="unicode")
+
+
+def trip_history_pages():
+    def app():
+        return ET.Element('XCUIElementTypeApplication', bundleId=PASSENGER_BUNDLE_ID)
+
+    home, mine, trips = app(), app(), app()
+    node(home, 'StaticText', '想去哪裡？')
+    node(home, 'StaticText', '我的')
+    node(mine, 'StaticText', '首頁')
+    table = node(mine, 'Table')
+    for container in (node(table, 'Other'), table):
+        node(container, 'StaticText', '我的行程', x='25', y='283', width='160', height='25')
+    node(node(trips, 'NavigationBar', '我的行程'), 'Button', 'slm base back arrow')
+    table = node(trips, 'Table')
+    for status in ('已取消', '已完成', '已完成'):
+        node(node(table, 'Cell'), 'StaticText', status)
+
+    def detail(order):
+        root = app()
+        node(root, 'StaticText', '行程結束')
+        node(root, 'StaticText', '訂單編號 ' + order)
+        node(root, 'Image', 'slm_icon_navi_arrow_left')
+        return root
+    return home, mine, trips, detail('OTHER'), detail(ORDER)
+
+
+@pytest.mark.parametrize('fault', [None, 'wrong_id', 'duplicate_id', 'unpaid_detail', 'unpaid_api', 'no_completed_rows'])
+def test_history_after_home_requires_list_row_detail_and_same_paid_order(fault, monkeypatch):
+    home, mine, trips, other, target = trip_history_pages()
+    if fault == 'wrong_id':
+        target = other
+    if fault == 'duplicate_id':
+        node(target, 'StaticText', '訂單編號 ' + ORDER)
+    if fault == 'unpaid_detail':
+        node(target, 'Button', '確認支付 5 HKD')
+    if fault == 'no_completed_rows':
+        for n in trips.iter('XCUIElementTypeStaticText'):
+            n.set('label', '待支付')
+    path = iter([mine, trips, other, trips, target, trips, mine, home])
+    current = [home]
+    ui = iOSBase()
+    ui._ios_get_source_xml = lambda: ET.tostring(current[0], encoding='unicode')
+    ui._postpaid_bound_order = ORDER
+    ui._ios_wait_and_click_alipay_pay_now = Mock(return_value='submitted')
+    ui._ios_alipay_bound_state = Mock(side_effect=['paid', 'unpaid' if fault == 'unpaid_api' else 'paid'])
+    control = Mock(id='navigation', displayed=True, enabled=True)
+    control.tap.side_effect = lambda: current.__setitem__(0, next(path))
+    ui.client = Mock()
+    ui.client.return_value.find_elements.return_value = [control]
+    clock = [0]
+    monkeypatch.setattr(payment.time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(payment.time, 'sleep', lambda s: clock.__setitem__(0, clock[0] + max(s, .1)))
+    if fault:
+        with pytest.raises(payment.PaymentResultTimeout):
+            ui._ios_complete_alipay_payment('offline')
+    else:
+        ui._ios_complete_alipay_payment('offline')
+        assert ui.payment_ui_phase == 'app_returned_via_history' and current[0] is home
+        assert control.tap.call_count == 8
+        taps = [c.kwargs['xpath'] for c in ui.client.call_args_list][::2]
+        assert 'Cell[2]' in taps[2] and 'Cell[3]' in taps[4]  # 跳过取消行，不能用第一条已完成的其他订单冒充。
+    ui._ios_wait_and_click_alipay_pay_now.assert_called_once()
+    ui.client.app_activate.assert_not_called()
+    ui.client.click.assert_not_called()
 
 
 @pytest.fixture

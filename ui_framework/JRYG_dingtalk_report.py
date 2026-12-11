@@ -88,7 +88,7 @@ def report_payload(summary_file):
         lines.extend(["", prefix + reason,
                       "本次没有可确认的最终批次结果，未自动补跑或重新付款；请查看运行电脑logs/scheduled。"])
     elif exit_code != 0 or counts["failed"] or counts["interrupted"]:
-        lines.extend(["", "失败场景记录后继续后续场景；批次中断则停止。支付状态请核对原报告和当前交易，勿直接重付。"])
+        lines.extend(["", "未运行的场景不计为失败。支付状态请核对原报告和当前交易，勿直接重付。"])
     lines.extend(["", "消息为本次执行摘要；已生成的完整HTML保存在运行电脑的report/batches目录。",
                   "本地文件尚未托管，未附加HTML/ZIP；账号、卡号、验证码及原始异常不发送到群内。"])
     return {"msgtype": "markdown", "markdown": {"title": title, "text": "\n".join(lines)},
@@ -118,35 +118,45 @@ def batch_succeeded(summary_file):
     return True
 
 
-def batch_reportable(summary_file):
-    """成功保持完成订单门禁；失败及中断只报告已收敛的终态。"""
+def _notification_skip_reason(summary_file):
+    """按计划场景（含 not_run）判断范围，再检查最终结果；返回 None 才能发群。"""
     try:
         summary = json.loads(Path(summary_file).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return False
+        return "batch_not_final"
     if not isinstance(summary, dict) or type(summary.get("exit_code")) is not int:
-        return False
+        return "batch_not_final"
     rows = summary.get("cases")
     if summary["exit_code"] < 0 or not isinstance(rows, list) or not rows:
-        return False
-    if summary["exit_code"] != 0 and not any(
-            isinstance(row, dict) and row.get("status") != "passed" for row in rows):
-        return False
+        return "batch_not_final"
+    if not all(isinstance(row, dict) and isinstance(row.get("case"), str) for row in rows):
+        return "batch_not_final"
+    if len(rows) != len(CASE_LABELS) or {row["case"] for row in rows} != CASE_LABELS.keys():
+        return "not_full_suite"
+    if summary["exit_code"] != 0 and all(row.get("status") == "passed" for row in rows):
+        return "batch_not_final"
     for row in rows:
-        if not isinstance(row, dict) or row.get("status") not in STATUS_LABELS:
-            return False
+        if row.get("status") not in STATUS_LABELS:
+            return "batch_not_final"
         attempts = row.get("attempts", [])
         if not isinstance(attempts, list) or any(
                 not isinstance(attempt, dict) or attempt.get("status") not in STATUS_LABELS
                 for attempt in attempts):
-            return False
-    return batch_succeeded(summary_file) if summary["exit_code"] == 0 else True
+            return "batch_not_final"
+    if summary["exit_code"] == 0 and not batch_succeeded(summary_file):
+        return "batch_not_final"
+    return None
+
+
+def batch_reportable(summary_file):
+    return _notification_skip_reason(summary_file) is None
 
 
 def send_report(summary_file):
     """成功、失败及中断的最终摘要签名发送一次，不自动重发。"""
-    if not batch_reportable(summary_file):
-        return {"status": "skipped", "reason": "batch_not_final"}
+    reason = _notification_skip_reason(summary_file)
+    if reason:
+        return {"status": "skipped", "reason": reason}
     payload = report_payload(summary_file)
     webhook, secret = robot_credentials()
     timestamp = str(int(time.time() * 1000))
@@ -166,34 +176,25 @@ def send_report(summary_file):
 
 
 def notify_batch(summary_file):
-    """仅定时任务自动通知；定时父子进程共用处理标记避免重复。"""
+    """正式五例通知一次；手动使用批次结果文件去重，定时父子共用标记。"""
+    result_path = Path(summary_file).with_name("dingtalk_result.json")
     marker_value = os.environ.get("HK_IOS_SCHEDULE_NOTIFICATION_MARKER", "").strip()
-    if not marker_value:
-        result = {"status": "disabled", "reason": "manual_execution"}
-        print("[钉钉报告] 手动运行不发送，仅定时任务发送。", flush=True)
-        try:
-            Path(summary_file).with_name("dingtalk_result.json").write_text(
-                json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
-        except OSError:
-            print("[钉钉报告] 通知状态文件保存失败，不影响测试报告。", flush=True)
-        return result
-    marker = Path(marker_value)
-    if marker is not None:
-        try:
-            marker.parent.mkdir(parents=True, exist_ok=True)
-            with marker.open("x", encoding="utf-8") as handle:
-                json.dump({"status": "attempted"}, handle)
-        except FileExistsError:
-            return {"status": "skipped", "reason": "already_processed"}
-        except OSError:
-            print("[钉钉报告] 无法保存通知去重标记，停止发送，不影响订单结果。", flush=True)
-            return {"status": "unconfirmed", "error_type": "OSError"}
+    marker = Path(marker_value) if marker_value else result_path
+    try:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        with marker.open("x", encoding="utf-8") as handle:
+            json.dump({"status": "attempted"}, handle)
+    except FileExistsError:
+        return {"status": "skipped", "reason": "already_processed"}
+    except OSError:
+        print("[钉钉报告] 无法保存通知去重标记，停止发送，不影响订单结果。", flush=True)
+        return {"status": "unconfirmed", "error_type": "OSError"}
     if os.environ.get("HK_IOS_DINGTALK_ENABLED", "1").strip().lower() in ("0", "false", "no", "off"):
         result = {"status": "disabled"}
     else:
         try:
-            result = (send_report(summary_file) if batch_reportable(summary_file)
-                      else {"status": "skipped", "reason": "batch_not_final"})
+            reason = _notification_skip_reason(summary_file)
+            result = {"status": "skipped", "reason": reason} if reason else send_report(summary_file)
         except KeyboardInterrupt:
             result = {"status": "unconfirmed", "error_type": "KeyboardInterrupt"}
         except Exception as exc:
@@ -202,17 +203,17 @@ def notify_batch(summary_file):
         print("[钉钉报告] 已发送本次批次摘要。", flush=True)
     elif result["status"] == "disabled":
         print("[钉钉报告] 已关闭本次通知。", flush=True)
+    elif result.get("reason") == "not_full_suite":
+        print("[钉钉报告] 非完整五例，本次不发送群消息。", flush=True)
     elif result["status"] == "skipped":
         print("[钉钉报告] 摘要未结束或格式不正确，不发送群消息。", flush=True)
     else:
         print("[钉钉报告] 发送未确认成功；不自动重发，不影响测试退出码。", flush=True)
     try:
-        Path(summary_file).with_name("dingtalk_result.json").write_text(
-            json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8",
-        )
+        result_path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     except OSError:
         print("[钉钉报告] 通知状态文件保存失败，不影响测试报告。", flush=True)
-    if marker is not None:
+    if marker != result_path:
         try:
             marker.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
         except OSError:

@@ -392,7 +392,44 @@ def bank_panel_amount(form, nodes):
     return next(iter(amounts[0]))
 
 
-def bank_document_visibility_overrides(root, parents):
+def _holder_titles_scrolled(root, web, nodes, overrides, focus_anchor):
+    """仅用于已绑定姓名字段：同一 WebView 内两个原标题一起上移，且仅第一个滚出视口。"""
+    if focus_anchor is None:
+        return False
+    original, original_nodes, original_overrides = focus_anchor
+    keyboards = [k for k in root.iter("XCUIElementTypeKeyboard") if k.get("visible") == "true"]
+    viewport = payment_node_bounds(web)
+    if len(keyboards) != 1 or keyboards[0].get("enabled") != "true":
+        return False
+    kb = payment_node_bounds(keyboards[0])
+    if kb is None or viewport is None or viewport != payment_node_bounds(original):
+        return False
+
+    # WebView 外可新增键盘宿主；在表单内按完整相对路径认文档和页脚，不从同尺寸容器中任选。
+    if ({payment_node_xpath(original, n) for n in original_overrides}
+            != {payment_node_xpath(web, n) for n in overrides}):
+        return False
+    shifts = []
+    for title in ("付款方式", "銀行卡"):
+        before, after = ([n for n in form.iter("XCUIElementTypeStaticText") if bank_labelled(n, (title,))]
+                         for form in (original, web))
+        if len(before) != 1 or len(after) != 1 or before[0] not in original_nodes:
+            return False
+        a, b = before[0], after[0]
+        old, new = payment_node_bounds(a), payment_node_bounds(b)
+        if (payment_node_xpath(original, a) != payment_node_xpath(web, b) or b.get("enabled") != "true"
+                or old is None or new is None or (old[0], old[2:]) != (new[0], new[2:])):
+            return False
+        if title == "付款方式":
+            if b.get("visible") != "false" or new[1] + new[3] > viewport[1]:
+                return False
+        elif b not in nodes or new[1] < viewport[1] or new[1] + new[3] > kb[1]:
+            return False
+        shifts.append(old[1] - new[1])
+    return min(shifts) > 0 and abs(shifts[0] - shifts[1]) <= 1
+
+
+def bank_document_visibility_overrides(root, parents, *, focus_anchor=None):
     """仅兼容真机乘客银行卡面板的全尺寸文档及薄页脚；控件仍须实时复核。"""
     from ui_framework.JRYG_ios_ui_elements import PASSENGER_BUNDLE_ID
 
@@ -481,7 +518,8 @@ def bank_document_visibility_overrides(root, parents):
                    and (n.get("label", "") or n.get("name", "") or "").strip()]
     if page_titles and not all(any(bank_labelled(node, (label,)) for node in page_titles)
                                for label in ("付款方式", "銀行卡")):
-        return set()
+        if not _holder_titles_scrolled(root, web, nodes, overrides, focus_anchor):
+            return set()
     button_amt = bank_button_amount(button)
     if button_amt is not None:
         try:
@@ -494,10 +532,13 @@ def bank_document_visibility_overrides(root, parents):
 
 
 def bank_card_context(root):
+    parents = {child: parent for parent in root.iter() for child in parent}
+    return _bank_card_context(root, bank_document_visibility_overrides(root, parents))
+
+
+def _bank_card_context(root, overrides):
     from ui_framework.JRYG_ios_ui_elements import PASSENGER_BUNDLE_ID
 
-    parents = {child: parent for parent in root.iter() for child in parent}
-    overrides = bank_document_visibility_overrides(root, parents)
     nodes, parents = payment_native_nodes(root, (PASSENGER_BUNDLE_ID, "com.apple.mobilesafari"), overrides)
     webs = [node for node in nodes if node.tag == "XCUIElementTypeWebView"
             and payment_node_available(node, parents)]
@@ -565,7 +606,8 @@ def anchored_bank_field(root, labels, anchor):
     anchor_parents = {child: parent for parent in anchor.iter() for child in parent}
     anchor_overrides = bank_document_visibility_overrides(anchor, anchor_parents)
     root_parents = {child: parent for parent in root.iter() for child in parent}
-    root_overrides = bank_document_visibility_overrides(root, root_parents)
+    focus_anchor = ((form, nodes, anchor_overrides) if tuple(labels) == BANK_CARD_FIELD_LABELS[3] else None)
+    root_overrides = bank_document_visibility_overrides(root, root_parents, focus_anchor=focus_anchor)
     overrides = set()
     if root_overrides:
         anchor_list = sorted(anchor_overrides, key=lambda n: -float(n.get("height") or 0))
@@ -621,7 +663,7 @@ def anchored_bank_field(root, labels, anchor):
     live_form = None
     if root_overrides:
         try:
-            live_form, _, _ = bank_card_context(root)
+            live_form, _, _ = _bank_card_context(root, root_overrides)
         except RuntimeError:
             live_form = None
     if live_form is None:
@@ -1362,6 +1404,67 @@ def classify_payment_page(source):
     return result
 
 
+class _PassengerHistoryPage:
+    """原生行程导航的单张快照。列表状态属于行；详情编号才是订单身份。"""
+
+    def __init__(self, root):
+        from ui_framework.JRYG_ios_ui_elements import PASSENGER_BUNDLE_ID
+        self.root = root
+        if root is None or root.get("bundleId") != PASSENGER_BUNDLE_ID:
+            raise PaymentResultTimeout("行程核验未停留在乘客 App，不拉起 App 或重付")
+        parents = {c: n for n in root.iter() for c in n}
+        self.nodes = [n for n in root.iter() if n.get("visible") == "true" and payment_path_clear(n, parents)]
+        if any(n.tag.endswith(("WebView", "Alert", "Sheet")) or n.get("name") == "SFDialogView" for n in self.nodes):
+            raise PaymentResultTimeout("行程核验遇到网页或弹窗，不操作")
+        self.available = [n for n in self.nodes if payment_node_available(n, parents)]
+        self.bars = self.matches("NavigationBar", "我的行程")
+
+    def matches(self, kind, *labels):
+        return [n for n in self.available if n.tag == "XCUIElementType" + kind
+                and any(payment_label_matches(n, label) for label in labels)]
+
+    def home(self):
+        return any(self.matches(k, "想去哪裡？", "想去哪裏？", "想去哪裡", "想去哪裏")
+                   for k in ("StaticText", "Button"))
+
+    def unique(self, nodes, *, table_alias=False):
+        if len(nodes) > 1 and table_alias and len({(n.tag, n.get("label"), payment_node_bounds(n)) for n in nodes}) == 1:
+            tables = [n for n in self.available if n.tag == "XCUIElementTypeTable" and all(x in n.iter() for x in nodes)]
+            if len(tables) == 1 and payment_node_bounds(nodes[0]) is not None:
+                nodes = nodes[:1]  # iOS Table 同一标题的无障碍镜像，位置和容器均须相同。
+        if len(nodes) != 1:
+            return None
+        return nodes[0]
+
+    def completed_rows(self):
+        tables = [n for n in self.available if n.tag == "XCUIElementTypeTable"]
+        if len(self.bars) != 1 or len(tables) != 1:
+            return []
+        rows = []
+        for cell in tables[0].iter("XCUIElementTypeCell"):
+            labels = [n for n in cell.iter() if n in self.available and n.tag == "XCUIElementTypeStaticText"]
+            status = self.unique([n for n in labels if payment_label_matches(n, "已完成")])
+            if cell in self.available and status is not None and not any(payment_label_matches(n, s) for n in labels
+                    for s in ("待支付", "已取消", "進行中", "进行中")):
+                rows.append(status)
+        return rows
+
+    def ended_order(self):
+        if self.bars or not self.matches("StaticText", "行程結束", "行程结束", "已完成"):
+            return None
+        ids = []
+        for n in self.available:
+            if n.tag not in PAYMENT_CONTROL_TYPES:
+                continue
+            values = {n.get(k, "").strip() for k in ("label", "name", "value")}
+            if any(re.search(r"待支付|未支付|確認支付|确认支付|已取消|退款|付款失[敗败]", v) for v in values):
+                return None
+            matches = {m[1] for v in values for m in [re.fullmatch(r"(?:訂單編號|订单编号|訂單號|订单号)[\s:：]+([A-Za-z0-9-]+)", v)] if m}
+            if matches:
+                ids.extend(matches)
+        return ids[0] if len(ids) == 1 else None
+
+
 class HKIOSPaymentMixin:
     """由iOSBase继承，所有香港iOS用例共享同一支付入口。"""
 
@@ -1773,8 +1876,69 @@ class HKIOSPaymentMixin:
             f"{tag}: 支付网页/Pay Now控件识别及点击复核衔接超时（{wait_seconds}秒，阶段={state}{alert_note}），"
             "未发出Pay Now点击；已留存脱敏候选诊断，只回查绑定订单，不重新确认支付")
 
+    def _ios_verify_paid_trip_from_home(self, tag, bound):
+        """仅导航已完成的可见行；每次打开详情重新读编号，不用列表顺序推断身份。"""
+        deadline = time.monotonic() + 45
+
+        def snapshot():
+            return _PassengerHistoryPage(classify_payment_page(self._ios_get_source_xml()).get("root"))
+
+        def wait_for(select, reason):
+            while time.monotonic() < deadline:
+                page = snapshot()
+                value = select(page)
+                if value is not None:
+                    return page, value
+                time.sleep(.3)
+            raise PaymentResultTimeout(f"{tag}: 行程列表核验超时（{reason}），不重付")
+
+        def tap(select, reason):
+            page, node = wait_for(select, reason)
+            path = payment_node_xpath(page.root, node)
+            controls = self.client(xpath=path).find_elements()
+            fresh = snapshot()
+            current = select(fresh)
+            if (current is None or payment_node_xpath(fresh.root, current) != path
+                    or payment_node_bounds(current) != payment_node_bounds(node)):
+                raise PaymentResultTimeout(f"{tag}: 行程导航目标变化（{reason}），不点击")
+            live = self.client(xpath=path).find_elements()
+            if (len(controls) != 1 or len(live) != 1 or not controls[0].id or controls[0].id != live[0].id
+                    or not live[0].displayed or not live[0].enabled):
+                raise PaymentResultTimeout(f"{tag}: 行程导航控件不可确认（{reason}），不点击")
+            live[0].tap()  # 只点允许的导航控件；未知响应不重放。
+
+        tab = lambda p, *names: p.unique(p.matches("StaticText", *names) or p.matches("Button", *names))
+        tap(lambda p: tab(p, "我的", "我的，標籤頁") if p.home() else None, "首页→我的")
+        tap(lambda p: p.unique(p.matches("StaticText", "我的行程") or p.matches("Button", "我的行程"), table_alias=True)
+            if not p.bars and not p.home() else None, "我的→我的行程")
+        listing, rows = wait_for(lambda p: p.completed_rows() or None, "已完成列表行")
+        for index in range(min(len(rows), 8)):
+            def row_at(p):
+                candidates = p.completed_rows()
+                return candidates[index] if index < len(candidates) else None
+
+            tap(row_at, "已完成行→详情")
+            _, order = wait_for(lambda p: p.ended_order(), "详情结束状态及唯一编号")
+            matched = order == bound
+            if matched and self._ios_alipay_bound_state() != "paid":
+                raise PaymentResultTimeout(f"{tag}: 行程已结束但同单到账未确认，不重付")
+            tap(lambda p: p.unique(p.matches("Image", "slm_icon_navi_arrow_left", "navi_arrow_left")
+                                   or p.matches("Button", "slm_icon_navi_arrow_left", "navi_arrow_left"))
+                if p.ended_order() == order else None, "详情→列表")
+            if matched:
+                tap(lambda p: p.unique([n for n in p.matches("Button", "slm base back arrow") if n in p.bars[0].iter()])
+                    if len(p.bars) == 1 else None, "列表→我的")
+                tap(lambda p: tab(p, "首頁", "主頁", "首页") if not p.bars and p.matches("StaticText", "我的行程") else None,
+                    "我的→首页")
+                wait_for(lambda p: True if p.home() else None, "返回首页")
+                logger.info("【%s】支付后自然返回首页，已从我的行程核对已完成行、详情编号 %s 和同单到账", tag, bound)
+                return
+        raise PaymentResultTimeout(f"{tag}: 可见已完成行中未找到绑定订单，不重付")
+
     def _ios_complete_alipay_payment(self, tag, *, return_home=True):
-        """单次付款→独立渠道结果→受限回跳→原生订单页；最终到账仍由同订单关卡核验。"""
+        """单次付款→受限回跳→原生订单页，或自然首页后以我的行程核验同单。"""
+        from ui_framework.JRYG_ios_ui_elements import PASSENGER_BUNDLE_ID
+
         phase = self._ios_wait_and_click_alipay_pay_now(tag)
         result_deadline = time.monotonic() + 45
         return_deadline = None
@@ -1804,6 +1968,12 @@ class HKIOSPaymentMixin:
                 logger.info(f"【{tag}】已确认自然返回乘客原生订单页，最终到账仍待绑定订单核验")
                 if return_home:
                     self._ios_back_to_home(tag)
+                return
+            bound = getattr(self, "_postpaid_bound_order", None)
+            if (isinstance(bound, str) and bound and order_state == "paid" and page["state"] == "unknown"
+                    and page.get("bundle") == PASSENGER_BUNDLE_ID and _PassengerHistoryPage(page.get("root")).home()):
+                self._ios_verify_paid_trip_from_home(tag, bound)
+                self.payment_ui_phase = "app_returned_via_history"
                 return
             if time.monotonic() >= deadline:
                 break

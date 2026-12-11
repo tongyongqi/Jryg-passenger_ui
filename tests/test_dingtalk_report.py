@@ -203,7 +203,8 @@ def test_successful_batch_notifies_once_and_redacts_message(successful_summary_f
 
 
 @pytest.mark.parametrize("outcome,expected", [("success", 0), ("failed", 1), ("setup_failed", 2), ("interrupted", 130)])
-def test_parent_batch_only_sends_success_after_final_report(tmp_path, monkeypatch, outcome, expected):
+def test_manual_parent_batch_sends_once_after_final_report(tmp_path, monkeypatch, outcome, expected):
+    monkeypatch.delenv("HK_IOS_SCHEDULE_NOTIFICATION_MARKER")
     monkeypatch.setitem(runner.SETTINGS, "dingtalk", {"enabled": True})
     monkeypatch.setenv("HK_DRIVER_UI_STOP_AFTER", "submitted")
     monkeypatch.setattr(runner.time, "sleep", lambda _seconds: None)
@@ -265,7 +266,7 @@ def test_parent_batch_explicitly_disabled_never_sends(tmp_path, monkeypatch):
     monkeypatch.setenv("HK_IOS_DINGTALK_ENABLED", "0")
     sender = Mock(side_effect=AssertionError("禁止发送真实群消息"))
     monkeypatch.setattr(report, "send_report", sender)
-    assert runner.run_batch(["case.py"], [], run_case=lambda *_args: 1, report_dir=tmp_path) == 1
+    assert runner.run_batch(list(report.CASE_LABELS), [], run_case=lambda *_args: 1, report_dir=tmp_path) == 1
     sender.assert_not_called()
     report.subprocess.run.assert_not_called()
     saved = next(tmp_path.glob("batches/*/dingtalk_result.json"))
@@ -283,12 +284,16 @@ def test_successful_parent_batch_respects_switch_and_restores_environment(tmp_pa
     sender = Mock(return_value={"status": "sent", "errcode": 0})
     monkeypatch.setattr(report, "send_report", sender)
 
+    monkeypatch.setattr(runner.time, "sleep", lambda _: None)
+
+    orders = iter(f"offline-{i}" for i in range(len(report.CASE_LABELS)))
+
     def run_case(_case, args):
         result_file = Path(next(arg.split("=", 1)[1] for arg in args if arg.startswith("--batch-result=")))
-        result_file.write_text(json.dumps({"exit_code": 0, "completed_orders": [{"order_no": "offline-completed"}]}))
+        result_file.write_text(json.dumps({"exit_code": 0, "completed_orders": [{"order_no": next(orders)}]}))
         return 0
 
-    assert runner.run_batch(["case.py"], [], run_case=run_case, report_dir=tmp_path) == 0
+    assert runner.run_batch(list(report.CASE_LABELS), [], run_case=run_case, report_dir=tmp_path) == 0
     result_file = next(tmp_path.glob("batches/*/batch_result.json"))
     assert json.loads(result_file.with_name("dingtalk_result.json").read_text())["status"] == expected
     if expected == "sent":
