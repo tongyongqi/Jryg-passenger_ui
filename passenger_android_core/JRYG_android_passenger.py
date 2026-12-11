@@ -614,8 +614,16 @@ class AndroidPassengerMixin(AndroidLoginMixin):
         self._android_select_payment(tag, self.PAYMENT)
 
     def _android_select_car_type(self, tag, car_type):
-        """精确选择打表或包车车型，场景标识合法性由上层用例配置负责。"""
-        self._click_text([E.METER_CAR_LABEL if car_type == "meter" else E.CHARTER_CAR_LABEL], exact=True)
+        """精确选择打表、包车或网约车经济型车型，场景标识合法性由上层用例配置负责。"""
+        labels = {
+            "meter": E.METER_CAR_LABEL,
+            "charter": E.CHARTER_CAR_LABEL,
+            "online": E.ONLINE_CAR_LABEL,
+        }
+        label = labels.get(car_type)
+        if label is None:
+            raise ValueError(f"不支持的车型标识: {car_type}")
+        self._click_text([label], exact=True)
 
     def _android_select_meter_payment(self, tag, payment):
         """打表下单仅选择现金/电子支付，Alipay和银行卡仍在行程后按final_payment选择。"""

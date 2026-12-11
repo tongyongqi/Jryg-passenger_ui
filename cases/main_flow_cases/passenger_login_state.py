@@ -67,7 +67,7 @@ class MainFlowLoginStateMixin:
             self._android_select_payment(tag, payment=self.PAYMENT)
             ordered = self._click_call_and_check_login_then_retry(tag)
         else:
-            ordered = self._charter_click_call_and_select_payment(tag)
+            ordered = self._prepaid_click_call_and_select_payment(tag)
         if ordered == "ongoing_order":
             self._android_handle_unfinished_order_popup(tag)
             self._reset_submission_flags()
@@ -110,7 +110,7 @@ class MainFlowLoginStateMixin:
         raise RuntimeError(
             "确认呼叫未获得成功结果（%s），停止并保留现场；禁止换终点、取消或重新呼叫" % result)
 
-    def _charter_click_call_and_select_payment(self, tag):
+    def _prepaid_click_call_and_select_payment(self, tag):
         """覆盖公共代码：ongoing_order 返回值不报错，传递给上层处理遗留订单。
 
         公共代码在 _submit_call_once 后等待结果，ongoing_order 会导致 RuntimeError。
@@ -123,7 +123,7 @@ class MainFlowLoginStateMixin:
             return "ongoing_order"
         # 调用公共代码；如果内部因 ongoing_order 报错，捕获并返回
         try:
-            return super()._charter_click_call_and_select_payment(tag)
+            return super()._prepaid_click_call_and_select_payment(tag)
         except RuntimeError as exc:
             if "ongoing_order" in str(exc) or "未确认本次预付页面" in str(exc):
                 if self._android_detect_unfinished_order_popup():

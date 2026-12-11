@@ -37,6 +37,12 @@ METER_CAR_XPATH_CONTAINS = ""
 METER_CAR_POCO_REGEX = ".*打錶.*|.*打表.*"
 METER_CAR_FALLBACK_COORD = (0.75, 0.72)
 
+ONLINE_CAR_LABEL = "經濟型"
+ONLINE_CAR_XPATH_EXACT = ""
+ONLINE_CAR_XPATH_CONTAINS = ""
+ONLINE_CAR_POCO_REGEX = ".*經濟型.*|.*经济型.*"
+ONLINE_CAR_FALLBACK_COORD = (0.5, 0.72)
+
 # ==================== 确认呼叫按钮 ====================
 CONFIRM_CALL_XPATH = ""
 CONFIRM_CALL_POCO_REGEX = ".*確認呼叫.*|.*确认呼叫.*|.*呼叫.*"
@@ -85,7 +91,8 @@ ALIPAY_CONFIRM_BUTTONS = ["確認支付", "確認付款", "立即支付", "確�
 # ==================== 下单结果判断 ====================
 ORDER_SUCCESS_KEYWORDS = ["正在為您呼叫車輛", "取消訂單", "附近車輛較少", "司機"]
 PAYMENT_UNCONFIRMED_KEYWORDS = ("未能查閱到付款記錄", "未能查阅到付款记录", "原路退回", "原路退款")
-ORDER_FINISHED_LABELS = ("包車價的士行程結束", "打錶的士行程結束", "包车价的士行程结束", "打表的士行程结束")
+ORDER_FINISHED_LABELS = ("包車價的士行程結束", "打錶的士行程結束", "包车价的士行程结束", "打表的士行程结束",
+                         "經濟型行程結束", "经济型行程结束")
 ORDER_CANCELLED_KEYWORDS = ("呼叫超時", "呼叫超时", "已自動取消訂單", "已自动取消订单",
                             "訂單已取消", "订单已取消", "訂單已超時", "订单已超时")
 ORDER_FAIL_KEYWORDS = ["未能查閱到付款記錄", "支付失敗", "支付失败",

@@ -81,7 +81,7 @@ def test_api_acceptance_only_checks_current_identity_and_preserves_binding(car, 
     subject._android_launch_setup_and_addresses = Mock()
     subject._android_screenshot = Mock()
     subject._android_select_car_type = Mock()
-    subject._charter_click_call_and_select_payment = Mock(return_value=True)
+    subject._prepaid_click_call_and_select_payment = Mock(return_value=True)
     subject._wait_passenger_calling_before_driver_online = Mock()
     subject._driver_api_go_online = Mock()
     subject._driver_api_grab_and_flow = Mock(return_value=True)

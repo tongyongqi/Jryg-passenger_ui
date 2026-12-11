@@ -1,4 +1,4 @@
-"""香港安卓仅保留包车两例、打表三例，支持单例选择及五场景批量执行。"""
+"""香港安卓包车两例、打表三例、网约车经济型两例，支持单例选择及七场景批量执行。"""
 
 import importlib.util
 from pathlib import Path
@@ -10,6 +10,8 @@ SCENARIOS = (
     ("JRYG_test_android_meter_epayment_alipay_order.py", "TestMeterEpaymentAlipayAndroid"),
     ("JRYG_test_android_charter_alipay_order.py", "TestCharterAlipayAndroid"),
     ("JRYG_test_android_charter_bankcard_order.py", "TestCharterBankcardAndroid"),
+    ("JRYG_test_android_online_alipay_order.py", "TestOnlineAlipayAndroid"),
+    ("JRYG_test_android_online_bankcard_order.py", "TestOnlineBankcardAndroid"),
 )
 
 

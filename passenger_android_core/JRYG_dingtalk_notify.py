@@ -29,15 +29,12 @@ DINGTALK_ENABLED_ENV = "HK_ANDROID_DINGTALK_ENABLED"
 
 
 def notifications_enabled() -> bool:
-    """调试期间默认暂停；显式设置 HK_ANDROID_DINGTALK_ENABLED=1 恢复通知。"""
-    return os.environ.get(DINGTALK_ENABLED_ENV, "0").strip().lower() in ("1", "true", "yes", "on")
+    """批量运行时始终启用钉钉通知。"""
+    return True
 
 
 def _notification_paused() -> bool:
-    if notifications_enabled():
-        return False
-    LOG.info("[钉钉通知] 调试期间已暂停发送，仅保留本地报告")
-    return True
+    return False
 
 
 def _robot_credentials():
@@ -133,6 +130,19 @@ def _send_message(webhook: str, payload: Dict, *, secret: Optional[str] = None) 
         return False
 
 
+def _failure_reason(case: Dict) -> str:
+    """提取失败场景的可读原因，失败或中断时返回文本。"""
+    if case.get("status") not in ("failed", "interrupted"):
+        return ""
+    reason = case.get("reason")
+    if not isinstance(reason, str) or not reason.strip():
+        reason = "用例执行失败，未记录具体原因"
+    note = case.get("retry_note")
+    if isinstance(note, str) and note.strip() and note.strip() not in reason:
+        reason = "；".join((reason.strip(), note.strip()))
+    return reason.strip()
+
+
 def _format_markdown(batch_result: Dict) -> str:
     """将 batch_result.json 转换为钉钉 Markdown 消息内容。"""
     exit_code = batch_result.get("exit_code", -1)
@@ -150,17 +160,19 @@ def _format_markdown(batch_result: Dict) -> str:
         "",
         f"> **总览**：{overall} | 通过 {passed}/{total} | 失败 {failed} | 未运行 {not_run}",
         "",
-        "| # | 场景 | 状态 | 订单号 | 开始 | 完成 |",
-        "|:---:|:---|:---:|:---:|:---:|:---:|",
+        "| # | 场景 | 状态 | 订单号 | 开始 | 完成 | 失败原因 |",
+        "|:---:|:---|:---:|:---:|:---:|:---:|:---|",
     ]
 
     case_display = {
-        "JRYG_test_android_charter_alipay_order.py::TestCharterAlipayAndroid::test_order_flow": "charter_alipay",
-        "JRYG_test_android_charter_bankcard_order.py::TestCharterBankcardAndroid::test_order_flow": "charter_bankcard",
-        "JRYG_test_android_meter_cash_order.py::TestMeterCashAndroid::test_order_flow": "meter_cash",
-        "JRYG_test_android_meter_epayment_bankcard_order.py::TestMeterEpaymentBankcardAndroid::test_order_flow": "meter_epayment_bankcard",
-        "JRYG_test_android_meter_epayment_alipay_order.py::TestMeterEpaymentAlipayAndroid::test_order_flow": "meter_epayment_alipay",
-        "JRYG_test_android_meter_alipay_order.py::TestMeterAlipayAndroid::test_order_flow": "meter_alipay",
+        "JRYG_test_android_charter_alipay_order.py::TestCharterAlipayAndroid::test_order_flow": "包車的士｜Alipay HK",
+        "JRYG_test_android_charter_bankcard_order.py::TestCharterBankcardAndroid::test_order_flow": "包車的士｜信用卡/扣帳卡",
+        "JRYG_test_android_meter_cash_order.py::TestMeterCashAndroid::test_order_flow": "打錶的士｜現金",
+        "JRYG_test_android_meter_epayment_bankcard_order.py::TestMeterEpaymentBankcardAndroid::test_order_flow": "打錶的士｜電子支付-信用卡/扣帳卡",
+        "JRYG_test_android_meter_epayment_alipay_order.py::TestMeterEpaymentAlipayAndroid::test_order_flow": "打錶的士｜電子支付-Alipay HK",
+        "JRYG_test_android_meter_alipay_order.py::TestMeterAlipayAndroid::test_order_flow": "打錶的士｜Alipay HK",
+        "JRYG_test_android_online_alipay_order.py::TestOnlineAlipayAndroid::test_order_flow": "網約車經濟型｜Alipay HK",
+        "JRYG_test_android_online_bankcard_order.py::TestOnlineBankcardAndroid::test_order_flow": "網約車經濟型｜信用卡/扣帳卡",
     }
 
     for case in cases:
@@ -172,7 +184,8 @@ def _format_markdown(batch_result: Dict) -> str:
         started = case.get("started_at", "-")
         finished = case.get("finished_at", "-")
         status_icon = {"passed": "PASS", "failed": "FAIL", "interrupted": "STOP", "not_run": "--"}.get(status, status)
-        lines.append(f"| {seq} | {name} | {status_icon} | {order_no} | {started} | {finished} |")
+        reason = _failure_reason(case).replace("|", "｜") or "-"
+        lines.append(f"| {seq} | {name} | {status_icon} | {order_no} | {started} | {finished} | {reason} |")
 
     lines.append("")
     lines.append(f"> 时间：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")

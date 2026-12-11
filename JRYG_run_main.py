@@ -116,7 +116,7 @@ def _run_tests(argv=None):
     if options.batch and not read_only:
         if os.environ.get("HK_ANDROID_DINGTALK_OWNER"):
             return run_batch(selected, extra_args, run_case=run_case, report_dir=REPORT_DIR, platform="android")
-        from passenger_android_core.JRYG_dingtalk_notify import notifications_enabled, send_batch_result, send_text
+        from passenger_android_core.JRYG_dingtalk_notify import send_batch_result, send_text
 
         results = []
         os.environ["HK_ANDROID_DINGTALK_OWNER"] = "batch"
@@ -125,12 +125,9 @@ def _run_tests(argv=None):
                                   platform="android", result_callback=results.append)
         finally:
             os.environ.pop("HK_ANDROID_DINGTALK_OWNER", None)
-        if not notifications_enabled():
-            print("[钉钉通知] 调试期间已暂停发送，仅保留本地报告", flush=True)
-            return exit_code
         try:
             sent = (send_batch_result(str(results[0])) if len(results) == 1 else send_text(
-                f"香港乘客端Android五场景自动化\n退出码：{exit_code}\n"
+                f"香港乘客端Android七场景自动化\n退出码：{exit_code}\n"
                 "本次未生成批次报告，请核查运行日志；不重跑订单或付款。"
             )) is True
         except Exception as exc:

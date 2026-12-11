@@ -49,6 +49,7 @@ from passenger_android_core.JRYG_driver_ui import DriverUIFlow, PHASE_NAMES, par
 CAR_TYPE_LABELS = {
     "meter": "打錶的士",       # 按表计费
     "charter": "包車價的士",   # 固定一口价，先付後乘
+    "online": "網約車經濟型",   # 网约车经济型，平台计费一口价，先付後乘
 }
 
 # 支付方式标识 → 中文标签映射，用于日志输出
@@ -226,13 +227,13 @@ class TestOrderBase(AndroidBase):
 
             # 支付方式选择流程因车型不同：
             # - 打錶的士：选车型 → 在"可選服務"区域选支付方式 → 確認呼叫
-            # - 包車價的士：选车型 → 確認呼叫 → 弹出预付页面 → 选支付方式 → 確認支付並呼叫
+            # - 包車價的士 / 網約車經濟型：选车型 → 確認呼叫 → 弹出预付页面 → 选支付方式 → 確認支付並呼叫
             if self.CAR_TYPE == "meter":
                 logger.info(f"【{tag} 步骤 7】选择{pay_label}支付方式...")
                 self._android_select_payment(tag, payment=self.PAYMENT)
                 ordered = self._click_call_and_check_login_then_retry(tag)
             else:
-                ordered = self._charter_click_call_and_select_payment(tag)
+                ordered = self._prepaid_click_call_and_select_payment(tag)
             if (ordered == "blocking_order_completed"
                     and getattr(self, "_blocking_order_recovered_for_call", False)
                     and not getattr(self, "_call_submission_started", False)
@@ -416,7 +417,7 @@ class TestOrderBase(AndroidBase):
             self._android_wait_current_payment(tag)
             self._android_complete_payment(tag)
         else:
-            logger.info("【%s】包车预付或现金订单不重复发起渠道付款，继续同订单到账核验", tag)
+            logger.info("【%s】预付或现金订单不重复发起渠道付款，继续同订单到账核验", tag)
             self._android_back_to_home(tag)
 
         # 真机顺序：乘客完成支付并回首页 → 切司机 → 返回首页 → 到账详情核验同单。
@@ -503,10 +504,10 @@ class TestOrderBase(AndroidBase):
         self._prepayment_submission_started = True
         self._android_click_confirm_pay(tag)
 
-    def _charter_click_call_and_select_payment(self, tag):
-        """包車價的士下单流程：点击确认呼叫 → 预付页面选支付方式 → 确认支付并呼叫。
+    def _prepaid_click_call_and_select_payment(self, tag):
+        """先付车型下单流程：点击确认呼叫 → 预付页面选支付方式 → 确认支付并呼叫。
 
-        包車價的士点击"確認呼叫"后弹出预付车费页面（收银台），
+        包車價的士或網約車經濟型点击"確認呼叫"后弹出预付车费页面（收银台），
         在该页面选择支付方式（Alipay HK / 信用卡或扣帳卡）后，
         点击"確認支付並呼叫"后先调用submitted阶段的公共渠道支付，再等待下单结果。
         银行卡保留表单未出现的兼容行为；Alipay需确认SUCCESS并返回App，均不提前回首页。
@@ -516,10 +517,10 @@ class TestOrderBase(AndroidBase):
         :return: True 表示下单成功，False 表示下单失败。
         """
         if self.PAYMENT not in ("bankcard", "alipay"):
-            raise ValueError("包车预付仅支持已实现的 bankcard/alipay 渠道")
+            raise ValueError("先付车型仅支持已实现的 bankcard/alipay 渠道")
         self._submit_call_once(tag)
         if self._android_is_login_page():
-            raise RuntimeError("包车呼叫后进入登录页，结果未知，禁止重新呼叫或预付")
+            raise RuntimeError("先付车型呼叫后进入登录页，结果未知，禁止重新呼叫或预付")
         result = self._android_wait_order_result(tag, max_checks=15)
         if result == "cancel_limit_reached":
             return "cancel_limit_reached"
@@ -527,7 +528,7 @@ class TestOrderBase(AndroidBase):
             return self._android_handle_unfinished_order_popup(tag)
         if result != "cashier":
             raise RuntimeError(
-                "包车未确认本次预付页面（%s），禁止重新呼叫或进入支付" % result)
+                "先付车型未确认本次预付页面（%s），禁止重新呼叫或进入支付" % result)
 
         # 步骤 8：在预付页面选择支付方式
         pay_label = PAYMENT_LABELS.get(self.PAYMENT, self.PAYMENT)

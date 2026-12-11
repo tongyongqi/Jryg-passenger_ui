@@ -114,7 +114,7 @@ def test_prepayment_result_error_keeps_both_submission_flags(result):
     subject._android_is_login_page = Mock(return_value=False)
     subject._android_wait_order_result = Mock(side_effect=["cashier", result])
     with pytest.raises(RuntimeError, match="禁止重下单|禁止重下单、"):
-        subject._charter_click_call_and_select_payment("prepaid")
+        subject._prepaid_click_call_and_select_payment("prepaid")
     assert subject._call_submission_started is True
     assert subject._prepayment_submission_started is True
     subject._android_click_confirm_call.assert_called_once()
@@ -135,11 +135,11 @@ def test_failed_order_never_prepares_second_route_or_resets_flags(result):
         subject._prepayment_submission_started = True
         return result
 
-    subject._charter_click_call_and_select_payment = Mock(side_effect=submitted)
+    subject._prepaid_click_call_and_select_payment = Mock(side_effect=submitted)
     with pytest.raises(RuntimeError, match="下单结果未确认"):
         subject._place_order_with_expected_driver("order", "alipay")
     subject._android_launch_setup_and_addresses.assert_called_once()
-    subject._charter_click_call_and_select_payment.assert_called_once()
+    subject._prepaid_click_call_and_select_payment.assert_called_once()
     subject._passenger_switch_account.assert_not_called()
     subject._driver_api_grab_and_flow.assert_not_called()
     assert subject._call_submission_started is True

@@ -283,8 +283,8 @@ class AndroidDriverUIFlow(DriverUIFlow):
         self.client.dismiss_keyboard()
 
     def submit_bill(self, root):
-        """包车只读核对两次后单次滑动确认收款；打表仍委托原流程。"""
-        if self.args.car_type != "charter":
+        """先付车型（包车/网约车）只读核对两次后单次滑动确认收款；打表仍委托原流程。"""
+        if self.args.car_type not in ("charter", "online"):
             return super().submit_bill(root)
         fare = None
         for current in (root, None):

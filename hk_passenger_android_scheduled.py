@@ -67,7 +67,7 @@ def main(argv=None) -> int:
         print("[定时任务] 仅收集或帮助模式，不发送钉钉通知", flush=True)
         return exit_code
 
-    # 查找本次运行产生的 batch_result.json
+    # 查找本次运行产生的 batch_result.json；单用例模式不生成批次结果，不发钉钉通知
     batch_result_path = None
     if batches_dir.is_dir():
         new_batches = [d for d in batches_dir.iterdir()
@@ -77,27 +77,16 @@ def main(argv=None) -> int:
             if result_file.is_file():
                 batch_result_path = str(result_file)
 
+    if not batch_result_path:
+        print("[钉钉通知] 单用例模式不发送钉钉通知，仅保留本地报告", flush=True)
+        return exit_code
+
+    print(f"[定时任务] 批量结果：{batch_result_path}", flush=True)
     sent = False
     try:
-        from passenger_android_core.JRYG_dingtalk_notify import notifications_enabled, send_batch_result, send_text
+        from passenger_android_core.JRYG_dingtalk_notify import send_batch_result
 
-        if not notifications_enabled():
-            if batch_result_path:
-                print(f"[定时任务] 批量结果：{batch_result_path}", flush=True)
-            print("[钉钉通知] 调试期间已暂停发送，仅保留本地报告", flush=True)
-            return exit_code
-        if batch_result_path:
-            print(f"[定时任务] 批量结果：{batch_result_path}", flush=True)
-            sent = send_batch_result(batch_result_path) is True
-        else:
-            print("[定时任务] 未找到唯一的本次结果文件，发送状态通知", flush=True)
-            sent = send_text(
-                f"香港乘客端Android定时自动化\n"
-                f"开始：{started_at}\n"
-                f"结束：{finished_at}\n"
-                f"退出码：{exit_code}\n"
-                "未找到唯一的本次批量结果，请核查运行日志；未重跑订单或付款。"
-            ) is True
+        sent = send_batch_result(batch_result_path) is True
     except Exception as exc:
         print(f"[定时任务] 钉钉通知异常：{type(exc).__name__}", file=sys.stderr)
     if not sent:

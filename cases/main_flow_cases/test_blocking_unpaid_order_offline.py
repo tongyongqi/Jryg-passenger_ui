@@ -221,7 +221,7 @@ def test_blocking_popup_recovery_is_used_by_both_call_entries(subject, car_type)
     subject._android_is_login_page = Mock(return_value=False)
     subject._android_wait_order_result = Mock(return_value="ongoing_order")
     subject._android_handle_unfinished_order_popup = Mock(return_value="blocking_order_completed")
-    method = subject._charter_click_call_and_select_payment if car_type == "charter" else subject._click_call_and_check_login_then_retry
+    method = subject._prepaid_click_call_and_select_payment if car_type == "charter" else subject._click_call_and_check_login_then_retry
     assert method("entry") == "blocking_order_completed"
     subject._android_handle_unfinished_order_popup.assert_called_once()
     subject._android_complete_payment.assert_not_called()

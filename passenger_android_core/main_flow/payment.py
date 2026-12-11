@@ -356,7 +356,12 @@ class AndroidPaymentMixin:
         return order_no
 
     def _android_alipay_same_order_paid(self, tag):
-        """复用已登录司机会话查询tripDetail；不找历史单、不登录或提交收款。"""
+        """复用已登录司机会话查询tripDetail；不找历史单、不登录或提交收款。
+
+        预付场景（包车/网约车经济型）：支付成功后订单状态尚未到达 completed(8)，
+        只要 pay_status==1 即可确认支付完成。
+        后付场景（打表）：仍要求 order_status==8 且 pay_status==1。
+        """
         order_no = self._android_alipay_bound_order()
         if not order_no:
             return False
@@ -365,9 +370,14 @@ class AndroidPaymentMixin:
         except Exception:
             logger.warning("【%s】Alipay同订单只读查询暂未确认，保留提交标记，不重复付款", tag)
             return False
-        return (isinstance(detail, dict) and detail.get("order_no") == order_no
-                and type(detail.get("order_status")) is int and detail["order_status"] == 8
-                and type(detail.get("pay_status")) is int and detail["pay_status"] == 1)
+        if not (isinstance(detail, dict) and detail.get("order_no") == order_no
+                and type(detail.get("pay_status")) is int and detail["pay_status"] == 1):
+            return False
+        if self.CAR_TYPE in ("charter", "online"):
+            logger.info("【%s】预付场景同单到账确认：pay_status==1，order_status=%s",
+                        tag, detail.get("order_status"))
+            return True
+        return type(detail.get("order_status")) is int and detail["order_status"] == 8
 
     def _android_alipay_return_to_app(self, tag, *, allow_unconfirmed=False):
         """渠道成功后返回App；结果未知时仅允许可靠绑定后付单返回继续只读核验。"""
