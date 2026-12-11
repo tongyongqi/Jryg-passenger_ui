@@ -18,6 +18,9 @@ PREFIX = E.PASSENGER_BUNDLE_ID + ":id/"
 NOTICE = ("・如本訂單產生隧道費等額外收費，敬請您線下自行繳納。\n"
           "・本訂單須依照指定路線行駛，現階段不支持修改目的地。\n"
           "・行程途中如中途落車，仍須收取全程費用。")
+
+NOTICE_WITHOUT_TUNNEL = ("・本訂單須依照指定路線行駛，現階段不支持修改目的地。\n"
+                         "・行程途中如中途落車，仍須收取全程費用。")
 ORDER_NO = "26C4L41WECQ2"
 
 
@@ -92,6 +95,15 @@ def test_known_notice_clicks_once_then_verifies_real_target_driver():
     subject.client.assert_called_once_with(resourceId=PREFIX + "positive_btn", text="我知道了")
     subject.client.app_activate.assert_not_called()
     assert subject._android_dismiss_charter_order_notice("again") is False
+    button.click.assert_called_once()
+
+
+def test_notice_without_tunnel_fragment_still_clicks_and_verifies():
+    subject, state, button = subject_with_notice()
+    root, dialog = notice_tree(content=NOTICE_WITHOUT_TUNNEL)
+    state["root"] = normalize(root)
+    subject._wait_passenger_order_detail("accepted")
+    assert subject._assigned_driver_matches("accepted") is True
     button.click.assert_called_once()
 
 

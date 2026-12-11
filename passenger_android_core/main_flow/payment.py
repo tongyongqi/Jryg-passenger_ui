@@ -255,13 +255,16 @@ class AndroidPaymentMixin:
 
     def _android_wait_same_otp_controls(self, field, tag, *, require_button=False):
         """等待同单OTP控件就绪。"""
+        timeout = 15 if require_button else 5
         def ready():
             """判断条件是否满足。"""
             try:
                 return self._android_otp_controls(field, require_button=require_button)
             except AndroidOTPNotReadyError:
                 return False
-        return self._wait(ready, f"{tag}: Android OTP页面重排5秒内未就绪，未继续操作", timeout=5)
+            except RuntimeError:
+                return False
+        return self._wait(ready, f"{tag}: Android OTP页面重排{timeout}秒内未就绪，未继续操作", timeout=timeout)
 
     def _android_handle_otp_page(self, tag):
         """与Android相同门禁：就绪→同元素清空回读→输入回读→复核→单次提交。"""

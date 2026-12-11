@@ -43,10 +43,11 @@ class AndroidPassengerMixin(AndroidLoginMixin):
             raise RuntimeError("接单提示弹窗控件缺失或不唯一，停止，不盲点确认")
         title, content, button = titles[0], contents[0], buttons[0]
         detail = content.get("label", "")
-        fragments = ("隧道費等額外收費", "指定路線行駛", "中途落車")
+        required_fragments = ("指定路線行駛", "中途落車")
+        optional_fragments = ("隧道費等額外收費",)
         if (parents.get(title) is None or parents.get(title) is not parents.get(content)
                 or parents.get(title) is not parents.get(button)
-                or not all(fragment in detail for fragment in fragments)
+                or not all(fragment in detail for fragment in required_fragments)
                 or button.get("label", "").strip() != "我知道了"
                 or button.get("enabled") != "true"):
             raise RuntimeError("接单后存在非预期提示，停止，不盲点确认")
