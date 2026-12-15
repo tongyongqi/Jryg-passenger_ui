@@ -57,6 +57,7 @@ class PassengerExistingOrderError(RuntimeError):
 CAR_TYPE_LABELS = {
     "meter": "打錶的士",       # 按表计费
     "charter": "包車價的士",   # 固定一口价，先付後乘
+    "online": "網約車經濟型",  # 网约车经济型，平台计费一口价，先付後乘
 }
 
 # 支付方式标识 → 中文标签映射，用于日志输出
@@ -100,8 +101,16 @@ class TestOrderBase(iOSBase):
         """创建司机辅助后端；乘客下单和支付始终使用 UI。"""
         from ui_framework.JRYG_driver_runtime import driver_api_enabled
         if driver_api_enabled(self.order_settings):
-            from ui_framework.JRYG_driver_api import DriverAPIFlow
-            return DriverAPIFlow(args)
+            from ui_framework.JRYG_driver_api import DriverAPI, DriverAPIFlow
+            driver_api_cfg = self.order_settings.get("driver_api") or {}
+            biz_type = driver_api_cfg.get("biz_type", 1)
+            car_id = driver_api_cfg.get("car_id", 0)
+            api = DriverAPI(
+                base_url=driver_api_cfg.get("base_url") or None,
+                mobile=getattr(args, "mobile", None),
+                code=getattr(args, "code", None),
+                biz_type=biz_type, car_id=car_id)
+            return DriverAPIFlow(args, api=api)
         return DriverUIFlow(args)
 
     @property
@@ -207,9 +216,11 @@ class TestOrderBase(iOSBase):
             # 阶段 1：乘客端预清理
             # ============================================================
             logger.info("=" * 60)
-            logger.info("【阶段 1】乘客端：检查遗留订单；批次新单模式发现旧单即阻断，不取消或付款")
+            logger.info("【阶段 1】乘客端：独立核验遗留订单；已付不重付，待付按单授权，不自动取消")
             logger.info("=" * 60)
             self._ui_cleanup_ongoing_order(tag)
+            if getattr(self.driver_ui, "backend", None) == "api":
+                self.driver_ui.verify_no_existing_orders()
 
             # ============================================================
             # 阶段 2：UI 下单
@@ -343,17 +354,21 @@ class TestOrderBase(iOSBase):
         :param tag: 日志标签。
         :return: True 表示下单成功，False 表示下单失败。
         """
+        fresh_after_recovery = False
         for attempt in range(E.ESTIMATE_CALL_MAX_ATTEMPTS):
             logger.info("【%s 步骤 7】确认呼叫（%s/%s），等待预付页面", tag, attempt + 1, E.ESTIMATE_CALL_MAX_ATTEMPTS)
-            if attempt == 0:
+            if attempt == 0 or fresh_after_recovery:
+                fresh_after_recovery = False
                 self._ios_click_confirm_call(tag)
             else:
                 self._ios_click_refreshed_estimate_call(tag, self.CAR_TYPE)
             time.sleep(3)
             page_texts = self._ios_get_all_texts(self.client)
-            if any(kw in text for text in page_texts for kw in E.CASHIER_PAGE_KEYWORDS):
+            if any("未完成" in text and ("訂單" in text or "订单" in text) for text in page_texts):
+                result = "ongoing_order"
+            elif any(kw in text for text in page_texts for kw in E.CASHIER_PAGE_KEYWORDS):
                 break
-            if any(kw in text for text in page_texts for kw in E.ESTIMATE_UPDATED_KEYWORDS):
+            elif any(kw in text for text in page_texts for kw in E.ESTIMATE_UPDATED_KEYWORDS):
                 result = "estimate_updated"
             else:
                 result = self._ios_wait_order_result(tag, max_checks=15)
@@ -361,18 +376,14 @@ class TestOrderBase(iOSBase):
                 return True
             if result == "cashier":
                 break
-            # 检测到"未完成訂單"弹窗 → 处理遗留订单后重试呼叫
+            # 明确拒绝创建且旧单已解决后，独立重建本次报价；不是报价过期重试。
             if result == "ongoing_order":
-                logger.warning(f"【{tag}】检测到'未完成訂單'弹窗，先核验新单保护；批次模式不点击去完成、不接续或付款")
+                logger.warning(f"【{tag}】检测到'未完成訂單'弹窗，单次进入旧单核验；付款另行授权，不套用新单配置")
                 self._ios_handle_unfinished_order_popup(tag)
                 if attempt + 1 < E.ESTIMATE_CALL_MAX_ATTEMPTS:
-                    # 回首页重新配置起终点、选车型
-                    self.client.home()
-                    time.sleep(1)
-                    self.client.session(E.PASSENGER_BUNDLE_ID)
-                    time.sleep(2)
                     self._ios_re_setup_from_current_page(
                         tag, E.DEFAULT_START_ADDRESS, E.DEFAULT_END_ADDRESS)
+                    fresh_after_recovery = True
                     continue
                 logger.error("【%s】'未完成訂單'处理后呼叫已达%d次上限，未重复支付", tag, E.ESTIMATE_CALL_MAX_ATTEMPTS)
                 return False
@@ -397,6 +408,7 @@ class TestOrderBase(iOSBase):
 
         # 步骤 9：点击"確認支付並呼叫"
         logger.info(f"【{tag} 步骤 9】点击确认支付并呼叫...")
+        self._new_prepayment_attempted = True
         self._ios_click_confirm_pay(tag)
 
         # 已确认的预付先完成渠道支付，再等待下单；不得重复确认或提前回首页。
@@ -501,7 +513,7 @@ class TestOrderBase(iOSBase):
 
                 # 遗留未完成订单 → 处理后重新下单
                 if result == "ongoing_order":
-                    logger.warning(f"【{tag}】检测到'未完成訂單'弹窗，先核验新单保护；批次模式不点击去完成、不接续或付款")
+                    logger.warning(f"【{tag}】检测到'未完成訂單'弹窗，单次进入旧单核验；付款另行授权，不套用新单配置")
                     self._ios_handle_unfinished_order_popup(tag)
                     if attempt < max_retry - 1:
                         self._ios_re_setup_from_current_page(
@@ -527,7 +539,7 @@ class TestOrderBase(iOSBase):
                 page_texts = self._ios_get_all_texts(self.client)
                 if any(("未完成" in t and ("訂單" in t or "订单" in t))
                        for t in page_texts):
-                    logger.warning(f"【{tag}】检测到'未完成訂單'弹窗，先核验新单保护；批次模式不点击去完成、不接续或付款")
+                    logger.warning(f"【{tag}】检测到'未完成訂單'弹窗，单次进入旧单核验；付款另行授权，不套用新单配置")
                     self._ios_handle_unfinished_order_popup(tag)
                     if attempt < max_retry - 1:
                         self._ios_re_setup_from_current_page(
@@ -563,61 +575,29 @@ class TestOrderBase(iOSBase):
         return False
 
     def _ios_handle_unfinished_order_popup(self, tag):
-        """处理"您還有未完成的訂單"提示弹窗。
+        """去完成只授权查看；付款另做唯一旧单绑定、终态及单单授权核验。"""
+        return self._ios_recover_existing_order(tag, from_popup=True)
 
-        - 点击"去完成" → 跳转到订单页面
-        - 等待接单页 → 取消订单
-        - 行程结束/支付页 → 完成支付 → 返回首页
-        """
-        self._guard_existing_order_retry()
-        go_clicked = False
-        # 点击"去完成"/"去處理"按钮
-        go_clicked = self._ios_click_dialog_button(
-            ["去完成", "去處理", "去处理"], tag=tag, fallback_coord=(259, 482), wait_after=2)
+    def _ios_recover_existing_order(self, tag, *, from_popup=False):
+        from ui_framework.JRYG_config import REPORT_DIR
+        from ui_framework.JRYG_existing_order import ExistingOrderRecovery, ExistingOrderRecoveryError
+        from pathlib import Path
 
-        if not go_clicked:
-            # 点击"稍後"/"關閉"关闭弹窗
-            if self._ios_click_dialog_button(
-                    ["稍後", "稍后", "關閉", "关闭"], tag=tag, wait_after=2):
-                return
-            go_clicked = True  # 坐标已点击，继续
-
-        # 等待页面加载完成（最多 10 秒），检测页面类型
-        texts = []
-        for load_wait in range(10):
-            time.sleep(1)
-            texts = self._ios_get_all_texts(self.client)
-            # 页面加载完成标志：出现关键词或文本数量 > 3
-            if any(kw in t for t in texts for kw in
-                   ["取消訂單", "行程結束", "行程结束", "確認支付", "費用明細",
-                    "訂單編號", "想去哪裡", "主頁"]) or len(texts) > 3:
-                break
-        logger.info(f"【{tag}】点击'去完成'后页面文本: {texts[:200]}")
-
-        # 情况 A：等待接单页 → 取消订单
-        if any("取消訂單" in t for t in texts):
-            logger.info(f"【{tag}】跳转到进行中订单页，取消订单...")
-            # 点击"取消訂單"
-            self._ios_click_dialog_button(
-                ["取消訂單", "取消订单"], tag=tag, wait_after=3)
-            # 点击取消确认按钮
-            self._ios_click_dialog_button(
-                self.CANCEL_CONFIRM_KEYWORDS, tag=tag, wait_after=3)
-            time.sleep(3)
-            logger.info(f"【{tag}】遗留订单取消完成")
-
-        # 情况 B：行程结束/支付页 → 完成支付 → 返回首页
-        elif any("行程結束" in t or "行程结束" in t or
-                 "確認支付" in t or "費用明細" in t or "訂單編號" in t
-                 for t in texts):
-            logger.info(f"【{tag}】跳转到行程结束/支付页，开始支付流程...")
-            self._ios_complete_payment(tag)
-
-        else:
-            logger.warning(f"【{tag}】点击'去完成'后未识别页面类型")
+        self.retry_safe = False
+        prefix = "重试检测到遗留订单：" if getattr(self, "batch_retry", False) else ""
+        try:
+            order_no = ExistingOrderRecovery(self, Path(REPORT_DIR) / "existing_order_attempts").recover(
+                tag, from_popup=from_popup)
+        except ExistingOrderRecoveryError as exc:
+            raise PassengerExistingOrderError(prefix + str(exc)) from exc
+        except Exception as exc:
+            raise PassengerExistingOrderError(
+                f"{prefix}旧单核验失败（{type(exc).__name__}），保留现场，不取消、不重复付款或呼叫") from exc
+        logger.info("【%s】旧单%s已独立核验完成且已支付，已隔离出本次新单结果；返回首页重新配置", tag, order_no)
+        return order_no
 
     def _ios_complete_payment(self, tag):
-        """正常后付及遗留订单均委托公共支付入口；现金保持原返回首页行为。"""
+        """仅本次新单后付；旧单使用独立上下文和已核验渠道，不使用final_payment。"""
         if self.final_payment == "cash":
             return self._ios_back_to_home(tag)
         return self._ios_pay(tag, payment=self.final_payment)
@@ -652,7 +632,8 @@ class TestOrderBase(iOSBase):
         time.sleep(1)
 
         self._ios_select_car_type(tag, car_type=self.CAR_TYPE)
-        self._ios_select_payment(tag, payment=self.PAYMENT)
+        if self.CAR_TYPE == "meter":
+            self._ios_select_payment(tag, payment=self.PAYMENT)
 
     def _guard_existing_order_retry(self):
         """未明确绑定旧单及付款状态时一律保留现场，不盲选、取消或接续付款。"""
@@ -667,14 +648,7 @@ class TestOrderBase(iOSBase):
         raise PassengerExistingOrderError("旧单唯一绑定、付款尝试及到账证据未确认，停止，不盲选首单或自动取消付款")
 
     def _ui_cleanup_ongoing_order(self, tag):
-        """UI 方式取消遗留的进行中订单，并在需要时执行 UI 登录。
-
-        拉起 App 后依次处理：
-        1. 系统弹窗 + 隐私协议 + 引导页 + 广告弹窗
-        2. 情况 1：在等待接单页 → 点击取消訂單 → 确认取消 → 回首页
-        3. 情况 1b：检测到"未完成訂單"弹窗 → 去完成/取消/关闭
-        4. 情况 2：检测到登录页 → 执行 UI 登录
-        """
+        """登录后独立核验旧单；不按页面关键词自动取消，不将旧单算作新单。"""
         # 共用启动遮挡清理，遗留订单取消和登录判断仍留在本编排中。
         if getattr(self, "batch_retry", False):
             logger.info("【%s】失败重试：WDA已就绪，重新打开乘客App后执行当前用例", tag)
@@ -685,93 +659,16 @@ class TestOrderBase(iOSBase):
 
         page_texts = self._ios_get_all_texts(self.client)
         logger.info(f"【{tag}】预清理: 当前页面文本: {page_texts[:200]}")
-        waiting = any(keyword in text for text in page_texts for keyword in (
-            "正在為您呼叫車輛", "正在为您呼叫车辆", "正在為您叫車", "正在为您叫车", "附近車輛較少", "附近车辆较少"))
-        waiting_controls = any(keyword in text for text in page_texts for keyword in (
-            "取消訂單", "取消订单", "預計很快會有司機為您接單", "预计很快会有司机为您接单"))
-        if waiting and waiting_controls:
-            self._guard_existing_order_retry()
-        if any(text.strip() in ("確認支付", "确认支付", "費用明細", "费用明细", "行程結束", "行程结束")
-               for text in page_texts):
-            self._guard_existing_order_retry()
-
-        # 情况 1：等待接单页 → 取消订单
-        if any("取消訂單" in t for t in page_texts):
-            self._guard_existing_order_retry()
-            logger.info(f"【{tag}】预清理: 检测到进行中订单，正在取消...")
-            # 点击"取消訂單"按钮
-            if not self._ios_click_dialog_button(
-                    ["取消訂單", "取消订单"], tag=tag, log_prefix="预清理", wait_after=3):
-                logger.warning(f"【{tag}】预清理: 未找到取消订单按钮")
-
-            confirm_texts = self._ios_get_all_texts(self.client)
-            logger.info(f"【{tag}】预清理: 取消后弹窗文本: {confirm_texts[:200]}")
-
-            # 点击取消确认按钮（不用車了/確認取消/確定 等）
-            confirmed = self._ios_click_dialog_button(
-                self.CANCEL_CONFIRM_KEYWORDS, tag=tag, log_prefix="预清理", wait_after=3)
-            if not confirmed:
-                logger.warning(f"【{tag}】预清理: 未找到取消确认按钮，可能已直接取消")
-
-            time.sleep(2)
-            self._ios_screenshot(f"JRYG_{self.CAR_TYPE}_{self.PAYMENT}_00_cleanup.png")
-            logger.info(f"【{tag}】预清理: 订单取消完成")
-
-            # 取消后关闭可能连续弹出的确认弹窗
-            self._ios_dismiss_dialogs(
-                ["確定", "确定", "好", "OK", "我知道了"], tag=tag, max_rounds=3, wait_after=1)
-
-            # 强制回首页
-            self.client.home()
-            time.sleep(1)
-            self.client.session(E.PASSENGER_BUNDLE_ID)
-            time.sleep(1)
-
-            # 验证已返回首页
-            for back_wait in range(10):
-                page_texts = self._ios_get_all_texts(self.client)
-                if any(kw in t for t in page_texts for kw in ["想去哪裡", "想去哪里", "主頁"]):
-                    logger.info(f"【{tag}】预清理: 取消后已返回首页 ({back_wait*0.5+0.5:.0f}s)")
-                    break
-                # 再尝试关闭弹窗
-                self._ios_click_dialog_button(
-                    ["確定", "确定", "好", "OK"], tag=tag, wait_after=0.5)
-                time.sleep(0.5)
-        else:
-            logger.info(f"【{tag}】预清理: 不在等待接单页")
-
-        # 情况 1b：检测"未完成訂單"提示弹窗 → 点"去完成"处理遗留订单
-        page_texts = self._ios_get_all_texts(self.client)
-        if any(("未完成" in t and "訂單" in t) or ("未完成" in t and "订单" in t)
-               for t in page_texts):
-            self._guard_existing_order_retry()
-            logger.info(f"【{tag}】预清理: 检测到'未完成訂單'提示弹窗，调用统一处理")
+        if any("未完成" in text and ("訂單" in text or "订单" in text) for text in page_texts):
             self._ios_handle_unfinished_order_popup(tag)
-            time.sleep(2)
-
-        # 情况 1c：首页"您有N筆訂單進行中"入口卡片 → 进入详情页取消遗留订单
-        page_texts = self._ios_get_all_texts(self.client)
-        if any("筆訂單進行中" in t or "笔订单进行中" in t for t in page_texts):
+        elif any(keyword in text for text in page_texts for keyword in (
+                "取消訂單", "取消订单", "確認支付", "确认支付", "費用明細", "费用明细",
+                "行程結束", "行程结束", "正在為您叫車", "正在为您叫车",
+                "正在為您呼叫車輛", "正在为您呼叫车辆", "附近車輛較少", "附近车辆较少")):
+            self._ios_recover_existing_order(tag)
+        elif any("筆訂單進行中" in text or "笔订单进行中" in text for text in page_texts):
+            # 首页多订单卡片不是唯一详情，不盲点首单或取消。
             self._guard_existing_order_retry()
-            logger.info(f"【{tag}】预清理: 检测到首页遗留订单入口卡片，进入详情处理...")
-            self._ios_click_dialog_button(
-                ["筆訂單進行中", "笔订单进行中"], tag=tag, log_prefix="预清理", wait_after=3)
-            detail_texts = self._ios_get_all_texts(self.client)
-            if any("取消訂單" in t for t in detail_texts):
-                self._guard_existing_order_retry()
-                logger.info(f"【{tag}】预清理: 详情页检测到进行中订单，正在取消...")
-                self._ios_click_dialog_button(
-                    ["取消訂單", "取消订单"], tag=tag, log_prefix="预清理", wait_after=3)
-                self._ios_click_dialog_button(
-                    self.CANCEL_CONFIRM_KEYWORDS, tag=tag, log_prefix="预清理", wait_after=3)
-                self._ios_dismiss_dialogs(
-                    ["確定", "确定", "好", "OK", "我知道了"], tag=tag, max_rounds=3, wait_after=1)
-                self.client.home()
-                time.sleep(1)
-                self.client.session(E.PASSENGER_BUNDLE_ID)
-                time.sleep(1)
-            else:
-                logger.info(f"【{tag}】预清理: 详情页无可取消订单文案，跳过处理")
 
         logger.info("【%s】预清理完成，保持乘客App前台，继续起终点配置", tag)
 
@@ -979,8 +876,8 @@ class TestOrderBase(iOSBase):
         args = self._driver_parser().parse_args(["--wda-url", self.driver_runtime.wda_url, "--stop-after", "online"])
         self.driver_ui = self._create_driver_flow(args)
         if getattr(self.driver_ui, "backend", None) == "api":
-            self.resuming_order = self.driver_ui.prepare()
-            logger.info("【%s】司机接口已登录并检查遗留单，尚未出车；先完成乘客 UI 下单", tag)
+            self.resuming_order = self.driver_ui.prepare(allow_existing_inspection=True)
+            logger.info("【%s】司机接口已登录并只读发现遗留单，尚未出车；先核验乘客旧单，再确认司机空闲后下单", tag)
         else:
             self.resuming_order = self.driver_ui.ensure_online(resume_existing=not getattr(self, "batch_new_order_only", False))
         if self.resuming_order:

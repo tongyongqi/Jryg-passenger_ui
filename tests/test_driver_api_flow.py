@@ -65,8 +65,17 @@ def test_factory_switches_driver_only(monkeypatch, enabled):
     instance = TestOrderBase()
     args = parser(wda_url="").parse_args([])
     instance._create_driver_flow(args)
-    (api_factory if enabled else ui_factory).assert_called_once_with(args)
-    (ui_factory if enabled else api_factory).assert_not_called()
+    if enabled:
+        # API 模式：传入 args 和预创建的 DriverAPI 实例
+        api_factory.assert_called_once()
+        call_args, call_kwargs = api_factory.call_args
+        assert call_args == (args,)
+        assert "api" in call_kwargs
+        assert call_kwargs["api"].biz_type == 1
+        ui_factory.assert_not_called()
+    else:
+        ui_factory.assert_called_once_with(args)
+        api_factory.assert_not_called()
 
 
 def test_api_preparation_never_resolves_driver_wda(monkeypatch):
@@ -772,6 +781,56 @@ def test_outcar_vehicle_prompt_selects_only_unique_taxi_once(online_api, cars, s
     assert (requests_sent[1]["lat"], requests_sent[1]["lng"]) == (22.31, 114.22)
     online_api._get.assert_called_once_with(module.PATH_OUT_CAR_STATUS)
     online_api._start_socket_location.assert_called_once()
+
+
+@pytest.mark.parametrize("preferred_car_id,cars,selected", [
+    (5587, [{"car_id": 5587, "default_outcar": True}], 5587),
+    (0, [{"car_id": 5587, "default_outcar": True}], 5587),
+])
+def test_outcar_vehicle_prompt_selects_ride_hailing_car(online_api, preferred_car_id, cars, selected):
+    """biz_type=2 时从网约车分组选择车辆，忽略出租车分组。"""
+    online_api.biz_type = 2
+    online_api.car_id = preferred_car_id
+    success = outcar_response(selected, biz_type=2)
+    online_api._post.side_effect = [outcar_selection(cars), success]
+    assert online_api.go_online() == success
+    assert online_api._post.call_count == 2
+    requests_sent = [call.args[1] for call in online_api._post.call_args_list]
+    assert requests_sent[0]["car_id"] == str(preferred_car_id)
+    assert requests_sent[1] == dict(requests_sent[0], car_id=str(selected))
+    online_api._get.assert_called_once_with(module.PATH_OUT_CAR_STATUS)
+    online_api._start_socket_location.assert_called_once()
+
+
+def test_outcar_vehicle_prompt_rejects_missing_ride_hailing_group(online_api):
+    """biz_type=2 但服务端只返回出租车分组时，拒绝出车。"""
+    online_api.biz_type = 2
+    online_api.car_id = 5587
+    # 构造只有出租车分组的出车响应（没有 biz_type=2 分组）
+    taxi_only_response = {
+        "code": 10000,
+        "data": {"exception": True,
+                 "exception_list": [{"type": 100, "car_list": [
+                     {"biz_type": 1, "cars": [{"car_id": 5586, "default_outcar": True}]}]}],
+                 "car_info": {"car_id": 0}}}
+    online_api._post.return_value = taxi_only_response
+    with pytest.raises(RuntimeError, match="网约车"):
+        online_api.go_online()
+    online_api._post.assert_called_once()
+    online_api._get.assert_not_called()
+    online_api._start_socket_location.assert_not_called()
+
+
+def test_driver_api_init_rejects_invalid_biz_type():
+    with pytest.raises(ValueError, match="biz_type"):
+        module.DriverAPI(base_url="http://example.invalid", mobile="test", code="test", biz_type=3)
+
+
+def test_driver_api_init_defaults_biz_type_to_taxi():
+    api = module.DriverAPI(base_url="http://example.invalid", mobile="test", code="test")
+    assert api.biz_type == 1
+    assert api.car_id == 0
+    api.session.close()
 
 
 def test_outcar_direct_success_needs_online_readback_before_socket(online_api):

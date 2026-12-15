@@ -589,9 +589,10 @@ class DriverUIFlow:
         if self.args.payment == "cash" and not self.args.cash_collected:
             raise RuntimeError("现金收款需确认实际已收款，再传入 --cash-collected")
 
-        if self.args.car_type == "charter":
-            # 包车：不输入金额，不校验金额，直接确认收款
-            LOG.info("包车账单：不输入金额，直接确认收款")
+        if self.args.car_type in ("charter", "online"):
+            # 包车/网约车：一口价不输入金额，直接确认收款
+            LOG.info("%s账单：不输入金额，直接确认收款",
+                     "包车" if self.args.car_type == "charter" else "网约车")
             self.bill_total = None
             self.act(root, ACTION_LABELS["bill"])
             self.wait_for({"unpaid", "complete"})
@@ -924,7 +925,7 @@ def parser(wda_url=None):
     result.add_argument("--stop-after", choices=("online", "accepted", "pickup", "onboard", "destination", "bill", "submitted", "complete"),
                         default="online", help="accepted 仅接单后停止；submitted 提交账单后暂停等待乘客支付")
     result.add_argument("--accept-label", action="append", help="司机接单按钮的精确文案，可重复配置")
-    result.add_argument("--car-type", choices=("meter", "charter"), default="meter", help="meter填写打表金额；charter核对只读包车固定车费")
+    result.add_argument("--car-type", choices=("meter", "charter", "online"), default="meter", help="meter填写打表金额；charter核对只读包车固定车费；online网约车一口价不传fare")
     result.add_argument("--fare", type=amount, help="打表必填测试车费；包车可选预期固定车费，仅核对不改写")
     result.add_argument("--surcharge", type=amount, help="显式指定附加费，默认不改动")
     result.add_argument("--payment", choices=("online", "cash"), default="online", help="测试订单支付方式，不会修改乘客选择")

@@ -114,11 +114,60 @@ def test_batch_entry_and_order_labels_match_current_five_cases(monkeypatch, caps
     monkeypatch.setattr(entry.sys, "platform", "darwin")
     monkeypatch.setattr(entry.os, "execve", Mock())
     assert entry.main(["--collect-only"]) == 0
-    assert "共五例" in capsys.readouterr().out
+    assert "共七例" in capsys.readouterr().out
     monkeypatch.setattr(runner, "init_all_dirs", Mock())
     monkeypatch.setattr(runner.pytest, "main", Mock(return_value=0))
     assert runner.run_tests(["--batch", "--collect-only"]) == 0
     args = runner.pytest.main.call_args.args[0]
     files = [arg for arg in args if Path(arg).name.startswith("JRYG_test_ios_")]
-    assert len(files) == 5
+    assert len(files) == 7
     assert "打表直接Alipay" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("manual,args,initial,expected", [
+    (True, [], {}, "1"),
+    (False, [], {"HK_IOS_DINGTALK_SOURCE": "JRYG_run_six_scenarios_ios.py", "HK_IOS_DINGTALK_ENABLED": "1"}, "0"),
+    (True, ["--no-dingtalk"], {"HK_IOS_DINGTALK_ENABLED": "1"}, "0"),
+    (True, [], {"HK_IOS_DINGTALK_ENABLED": "0"}, "0"),
+    (True, [], {"HK_IOS_DINGTALK_ENABLED": "off"}, "off"),
+    (True, ["--collect-only"], {}, "0"),
+    (True, ["--help"], {}, "0"),
+    (True, ["--retry-failed"], {}, "0"),
+    (True, [], {"HK_IOS_SCHEDULE_NOTIFICATION_MARKER": "/offline/notification.json"}, "0"),
+    (True, [], {"HK_IOS_SCHEDULE_SCOPE": "charter-bankcard-only"}, "0"),
+])
+def test_entry_notification_environment_is_explicit_and_debug_stays_silent(monkeypatch, manual, args, initial, expected):
+    keys = ("HK_IOS_DINGTALK_SOURCE", "HK_IOS_DINGTALK_ENABLED",
+            "HK_IOS_SCHEDULE_NOTIFICATION_MARKER", "HK_IOS_SCHEDULE_SCOPE")
+    for key in keys:
+        monkeypatch.delenv(key, raising=False)
+    for key, value in initial.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(entry.sys, "platform", "darwin")
+    launch = Mock()
+    monkeypatch.setattr(entry.os, "execve", launch)
+    before = {key: os.environ.get(key) for key in keys}
+    assert entry.main(args, manual_run=manual) == 0
+    environment = launch.call_args.args[2]
+    assert environment["HK_IOS_DINGTALK_ENABLED"] == expected
+    if expected == "1":
+        assert environment["HK_IOS_DINGTALK_SOURCE"] == "JRYG_run_six_scenarios_ios.py"
+    assert "--no-dingtalk" not in launch.call_args.args[1]
+    assert {key: os.environ.get(key) for key in keys} == before
+
+
+def test_direct_script_run_authorizes_manual_notification_without_real_execution(monkeypatch):
+    import runpy
+
+    for key in ("HK_IOS_DINGTALK_SOURCE", "HK_IOS_DINGTALK_ENABLED",
+                "HK_IOS_SCHEDULE_NOTIFICATION_MARKER", "HK_IOS_SCHEDULE_SCOPE"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(entry.sys, "platform", "darwin")
+    monkeypatch.setattr(entry.sys, "argv", [entry.__file__])
+    launch = Mock()
+    monkeypatch.setattr(entry.os, "execve", launch)
+    with pytest.raises(SystemExit) as exc:
+        runpy.run_path(entry.__file__, run_name="__main__")
+    assert exc.value.code == 0
+    assert launch.call_args.args[2]["HK_IOS_DINGTALK_ENABLED"] == "1"
+    assert launch.call_args.args[2]["HK_IOS_DINGTALK_SOURCE"] == "JRYG_run_six_scenarios_ios.py"

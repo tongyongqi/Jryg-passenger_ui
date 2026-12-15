@@ -14,7 +14,7 @@ from ui_framework import JRYG_dingtalk_report as report
 @pytest.fixture(autouse=True)
 def offline(monkeypatch):
     for key in ("HK_IOS_DINGTALK_ENABLED", "HK_IOS_DINGTALK_WEBHOOK", "HK_IOS_DINGTALK_SECRET",
-                "HK_IOS_SCHEDULE_NOTIFICATION_MARKER"):
+                "HK_IOS_DINGTALK_SOURCE", "HK_IOS_SCHEDULE_NOTIFICATION_MARKER", "HK_IOS_SCHEDULE_SCOPE"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(report.requests, "Session", Mock(side_effect=AssertionError("禁止真实群消息")))
     monkeypatch.setattr(report, "robot_credentials", Mock(side_effect=AssertionError("禁止读取真实凭据")))
@@ -56,16 +56,22 @@ def final_summary(path, status="failed", exit_code=1, cases=None):
 
 @pytest.mark.parametrize("scheduled_run", [False, True])
 @pytest.mark.parametrize("status,exit_code", [("passed", 0), ("failed", 1), ("interrupted", 143)])
-def test_final_outcomes_each_notify_once(tmp_path, monkeypatch, scheduled_run, status, exit_code):
+def test_only_manual_final_outcomes_notify_once(tmp_path, monkeypatch, scheduled_run, status, exit_code):
     path = final_summary(tmp_path / "batch_result.json", status, exit_code)
     marker = tmp_path / "dingtalk_result.json"
+    monkeypatch.setenv("HK_IOS_DINGTALK_SOURCE", "JRYG_run_six_scenarios_ios.py")
+    monkeypatch.setenv("HK_IOS_DINGTALK_ENABLED", "1")
     if scheduled_run:
         marker = tmp_path / "notification.json"
         monkeypatch.setenv("HK_IOS_SCHEDULE_NOTIFICATION_MARKER", str(marker))
-    assert report.notify_batch(path)["status"] == "sent"
+    expected = "disabled" if scheduled_run else "sent"
+    assert report.notify_batch(path)["status"] == expected
     assert report.notify_batch(path) == {"status": "skipped", "reason": "already_processed"}
-    report.send_report.assert_called_once_with(path)
-    assert json.loads(marker.read_text())["status"] == "sent"
+    if scheduled_run:
+        report.send_report.assert_not_called()
+    else:
+        report.send_report.assert_called_once_with(path)
+    assert json.loads(marker.read_text())["status"] == expected
 
 
 @pytest.mark.parametrize("result", [{"status": "unconfirmed"}, {"status": "rejected", "errcode": 310000}])
@@ -73,15 +79,15 @@ def test_unconfirmed_send_is_not_repeated_by_parent(sandbox, result, monkeypatch
     path = final_summary(sandbox / "batch_result.json")
     monkeypatch.setenv("HK_IOS_SCHEDULE_NOTIFICATION_MARKER", str(scheduled.notification_marker()))
     report.send_report.return_value = result
-    report.notify_batch(path)
+    assert report.notify_batch(path) == {"status": "disabled"}
     scheduled.notify_schedule_failure("runner_failed")
-    report.send_report.assert_called_once_with(path)
+    report.send_report.assert_not_called()
 
 
 def test_start_failure_sends_fixed_redacted_reason_once(sandbox):
     scheduled.notify_schedule_failure("entry_missing")
     scheduled.notify_schedule_failure("entry_missing")
-    report.send_report.assert_called_once()
+    report.send_report.assert_not_called()
     path = scheduled.notification_marker().with_name("batch_result.json")
     text = json.dumps(report.report_payload(path), ensure_ascii=False)
     assert "定时任务启动失败" in text
@@ -95,14 +101,14 @@ def test_preflight_failure_notifies_and_blocks_same_day_retry(sandbox, field):
     assert scheduled.run_scheduled() == 2
     assert scheduled.run_scheduled() == 0
     scheduled.execute_batch.assert_not_called()
-    report.send_report.assert_called_once()
+    report.send_report.assert_not_called()
 
 
 def test_missing_entry_notifies_without_running_orders(sandbox):
     scheduled.ENTRY.unlink()
     assert scheduled.run_scheduled() == 2
     scheduled.execute_batch.assert_not_called()
-    report.send_report.assert_called_once()
+    report.send_report.assert_not_called()
 
 
 def test_child_start_exception_notifies_once_and_keeps_exit(sandbox):
@@ -110,7 +116,7 @@ def test_child_start_exception_notifies_once_and_keeps_exit(sandbox):
     assert scheduled.run_scheduled() == 2
     assert scheduled.run_scheduled() == 0
     scheduled.execute_batch.assert_called_once()
-    report.send_report.assert_called_once()
+    report.send_report.assert_not_called()
     path = scheduled.notification_marker().with_name("batch_result.json")
     assert "private-error-token" not in json.dumps(report.report_payload(path))
 
@@ -124,7 +130,7 @@ def test_child_final_notification_prevents_parent_fallback(sandbox, exit_code, s
 
     scheduled.execute_batch.side_effect = child
     assert scheduled.run_scheduled() == exit_code
-    report.send_report.assert_called_once_with(sandbox / "child_result.json")
+    report.send_report.assert_not_called()
     assert not scheduled.notification_marker().with_name("batch_result.json").exists()
 
 
@@ -139,7 +145,8 @@ def test_disabled_start_failure_never_sends_and_restores_environment(sandbox, mo
 
 @pytest.mark.parametrize("exit_code", [0, 1])
 def test_running_retry_never_notifies_as_final(tmp_path, monkeypatch, exit_code):
-    monkeypatch.setenv("HK_IOS_SCHEDULE_NOTIFICATION_MARKER", str(tmp_path / "notification.json"))
+    monkeypatch.setenv("HK_IOS_DINGTALK_SOURCE", "JRYG_run_six_scenarios_ios.py")
+    monkeypatch.setenv("HK_IOS_DINGTALK_ENABLED", "1")
     path = final_summary(tmp_path / "batch_result.json", "passed" if exit_code == 0 else "failed", exit_code)
     value = json.loads(path.read_text())
     value["cases"][0]["attempts"] = [{"status": "running"}]
@@ -154,16 +161,18 @@ def test_running_retry_never_notifies_as_final(tmp_path, monkeypatch, exit_code)
                                    [next(iter(report.CASE_LABELS))] * 5, list(report.CASE_LABELS)[:-1] + ["other.py"]])
 def test_partial_or_wrong_suite_never_sends(tmp_path, monkeypatch, capsys, scheduled_run, status, exit_code, cases):
     marker = tmp_path / "notification.json"
+    monkeypatch.setenv("HK_IOS_DINGTALK_SOURCE", "JRYG_run_six_scenarios_ios.py")
+    monkeypatch.setenv("HK_IOS_DINGTALK_ENABLED", "1")
     if scheduled_run:
         monkeypatch.setenv("HK_IOS_SCHEDULE_NOTIFICATION_MARKER", str(marker))
     path = final_summary(tmp_path / "batch_result.json", status, exit_code, cases=cases)
-    expected = {"status": "skipped", "reason": "not_full_suite"}
+    expected = {"status": "disabled"} if scheduled_run else {"status": "skipped", "reason": "not_full_suite"}
     assert report.notify_batch(path) == expected
     assert json.loads(path.with_name("dingtalk_result.json").read_text()) == expected
     report.send_report.assert_not_called()
     report.robot_credentials.assert_not_called()
     report.requests.Session.assert_not_called()
-    assert "非完整五例" in capsys.readouterr().out
+    assert ("已关闭" if scheduled_run else "非完整七例") in capsys.readouterr().out
     if scheduled_run:
         assert json.loads(marker.read_text()) == expected
 
@@ -181,7 +190,7 @@ def test_manual_parent_batch_does_not_send_success_report(tmp_path, monkeypatch)
 
     assert runner.run_batch(["case.py"], [], run_case=run_case, report_dir=tmp_path) == 0
     saved = next(tmp_path.glob("batches/*/dingtalk_result.json"))
-    assert json.loads(saved.read_text()) == {"status": "skipped", "reason": "not_full_suite"}
+    assert json.loads(saved.read_text()) == {"status": "disabled"}
     assert runner.os.environ["HK_IOS_DINGTALK_ENABLED"] == "1"
     assert "HK_IOS_SCHEDULE_NOTIFICATION_MARKER" not in runner.os.environ
     report.send_report.assert_not_called()
@@ -204,7 +213,8 @@ def test_single_bankcard_scheduled_command_and_silent_fallback(tmp_path, monkeyp
     command = popen.call_args.args[0]
     assert command == [str(scheduled.PYTHON), str(scheduled.ENTRY), "--charter-bankcard-only"]
     assert popen.call_args.kwargs["env"]["HK_IOS_SCHEDULE_NOTIFICATION_MARKER"] == str(marker)
-    assert popen.call_args.kwargs["env"]["HK_IOS_DINGTALK_ENABLED"] == "1"
+    assert popen.call_args.kwargs["env"]["HK_IOS_DINGTALK_ENABLED"] == "0"
+    assert "HK_IOS_DINGTALK_SOURCE" not in popen.call_args.kwargs["env"]
     run = Mock(return_value=0)
     monkeypatch.setattr(runner, "run_batch", run)
     monkeypatch.setattr(catalog, "load_config", lambda ns: {"namespace": ns})
@@ -220,12 +230,14 @@ def test_single_bankcard_scheduled_command_and_silent_fallback(tmp_path, monkeyp
     scheduled.notify_schedule_failure("entry_missing", when)
     summary = json.loads(scheduled.notification_marker(when).with_name("batch_result.json").read_text())
     assert summary["cases"] == [{"case": case, "status": "not_run"}]
-    assert json.loads(scheduled.notification_marker(when).read_text())["reason"] == "not_full_suite"
+    assert json.loads(scheduled.notification_marker(when).read_text()) == {"status": "disabled"}
     report.send_report.assert_not_called()
 
 
 @pytest.mark.parametrize("explicit_marker", [False, True])
 def test_schedule_child_always_receives_notification_marker(tmp_path, monkeypatch, explicit_marker):
+    monkeypatch.setenv("HK_IOS_DINGTALK_SOURCE", "JRYG_run_six_scenarios_ios.py")
+    monkeypatch.setenv("HK_IOS_DINGTALK_ENABLED", "1")
     monkeypatch.setattr(scheduled, "REPORT_DIR", tmp_path)
     monkeypatch.setattr(scheduled, "datetime", SimpleNamespace(now=lambda: datetime(2026, 12, 3, 6, 0)))
     child = Mock()
@@ -236,7 +248,8 @@ def test_schedule_child_always_receives_notification_marker(tmp_path, monkeypatc
     assert scheduled.execute_batch(notification_marker=marker) == 0
     environment = scheduled.subprocess.Popen.call_args.kwargs["env"]
     assert environment["HK_IOS_SCHEDULE_NOTIFICATION_MARKER"] == str(marker or scheduled.notification_marker())
-    assert environment["HK_IOS_DINGTALK_ENABLED"] == "1"
+    assert environment["HK_IOS_DINGTALK_ENABLED"] == "0"
+    assert "HK_IOS_DINGTALK_SOURCE" not in environment
     report.send_report.assert_not_called()
     report.robot_credentials.assert_not_called()
 
@@ -260,7 +273,7 @@ def test_explicit_once_runs_after_daily_record_without_overwriting_it(sandbox, m
     record = json.loads(marker.with_name("schedule_result.json").read_text())
     assert record["scheduled_at"] == "2026-12-04T16:44" and record["exit_code"] == exit_code
     assert (old_state.read_bytes(), old_marker.read_bytes()) == before
-    report.send_report.assert_called_once()
+    report.send_report.assert_not_called()
 
 
 @pytest.mark.parametrize("minute", [43, 54])
@@ -272,7 +285,7 @@ def test_explicit_once_never_runs_before_or_after_window(sandbox, monkeypatch, m
     if minute == 43:
         report.send_report.assert_not_called()
     else:
-        report.send_report.assert_called_once()
+        report.send_report.assert_not_called()
         saved = json.loads(scheduled.notification_marker(at).with_name("schedule_result.json").read_text())
         assert saved["status"] == "skipped"
 
@@ -287,7 +300,7 @@ def test_once_failure_notification_does_not_block_daily_or_other_slot(sandbox, m
     assert not scheduled.notification_marker().exists()
     assert not scheduled.notification_marker(at.replace(minute=45)).exists()
     scheduled.execute_batch.assert_not_called()
-    report.send_report.assert_called_once()
+    report.send_report.assert_not_called()
 
 
 def test_once_child_notification_prevents_parent_duplicate(sandbox, monkeypatch):
@@ -302,7 +315,7 @@ def test_once_child_notification_prevents_parent_duplicate(sandbox, monkeypatch)
     scheduled.execute_batch.side_effect = child
     assert scheduled.run_scheduled(at) == 0
     assert scheduled.run_scheduled(at) == 0
-    report.send_report.assert_called_once_with(sandbox / "child_result.json")
+    report.send_report.assert_not_called()
     assert not scheduled.notification_marker(at).with_name("batch_result.json").exists()
 
 
@@ -315,7 +328,7 @@ def test_late_daily_trigger_notifies_once_and_persists_skip(sandbox, monkeypatch
     assert scheduled.run_scheduled() == 0
     scheduled.execute_batch.assert_not_called()
     scheduled.mac_state.assert_not_called()
-    report.send_report.assert_called_once()
+    report.send_report.assert_not_called()
     record = json.loads((sandbox / "ios_schedule_result.json").read_text())
     assert record["status"] == "skipped" and record["reason_code"] == "window_missed"
     path = scheduled.notification_marker().with_name("batch_result.json")

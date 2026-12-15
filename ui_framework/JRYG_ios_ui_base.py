@@ -1340,7 +1340,9 @@ class iOSBase(HKIOSPaymentMixin):
                  and node.get("enabled") == "true"]
         if len(calls) != 1:
             return None
-        label = E.CHARTER_CAR_LABEL if car_type == "charter" else E.METER_CAR_LABEL
+        label = (E.CHARTER_CAR_LABEL if car_type == "charter"
+                 else E.ONLINE_CAR_LABEL if car_type == "online"
+                 else E.METER_CAR_LABEL)
         candidates = []
         for cell in root.iter("XCUIElementTypeCell"):
             if cell.get("visible") != "true" or cell.get("enabled") != "true":
@@ -1349,9 +1351,9 @@ class iOSBase(HKIOSPaymentMixin):
                           for node in cell.iter("XCUIElementTypeStaticText") if node.get("visible") == "true"}
             if label not in cell_texts:
                 continue
-            if car_type == "charter":
+            if car_type in ("charter", "online"):
                 prices = [match.group(1) for text in cell_texts
-                          for match in [re.fullmatch(r"包車價\s*([0-9]+(?:\.[0-9]{1,2})?)\s*HKD", text)] if match]
+                          for match in [re.fullmatch(r"(?:包車價\s*)?([0-9]+(?:\.[0-9]{1,2})?)\s*HKD", text)] if match]
                 if len(prices) != 1 or Decimal(prices[0]) <= 0:
                     continue
                 quote = format(Decimal(prices[0]).normalize(), "f")
@@ -1389,7 +1391,9 @@ class iOSBase(HKIOSPaymentMixin):
                 raise AssertionError(f"预估刷新后起终点已变化：{route}，禁止重试呼叫")
             quote = self._ios_estimate_quote(root, car_type)
             if quote is not None and quote == previous:
-                label = E.CHARTER_CAR_LABEL if car_type == "charter" else E.METER_CAR_LABEL
+                label = (E.CHARTER_CAR_LABEL if car_type == "charter"
+                         else E.ONLINE_CAR_LABEL if car_type == "online"
+                         else E.METER_CAR_LABEL)
                 self._ios_click_estimate_car(car_type)
                 time.sleep(1)
                 current = self._ios_estimate_quote(ET.fromstring(self.client.source(format="xml")), car_type)
@@ -1417,7 +1421,9 @@ class iOSBase(HKIOSPaymentMixin):
 
     def _ios_click_estimate_car(self, car_type):
         """点击车型选择按钮。"""
-        label = E.CHARTER_CAR_LABEL if car_type == "charter" else E.METER_CAR_LABEL
+        label = (E.CHARTER_CAR_LABEL if car_type == "charter"
+                 else E.ONLINE_CAR_LABEL if car_type == "online"
+                 else E.METER_CAR_LABEL)
         xpath = (f'//XCUIElementTypeCell[@visible="true" and @enabled="true"'
                  f' and .//XCUIElementTypeStaticText[@visible="true" and @label="{label}"]]')
         self.client(xpath=xpath).click()
@@ -1427,7 +1433,7 @@ class iOSBase(HKIOSPaymentMixin):
         self.client(xpath='//XCUIElementTypeButton[@visible="true" and @enabled="true" and (@label="確認呼叫" or @label="确认呼叫")]').click()
 
     def _ios_select_car_type(self, tag, car_type="charter"):
-        """选择车型：charter=包車價的士, meter=打錶的士
+        """选择车型：charter=包車價的士, meter=打錶的士, online=網約車經濟型
 
         选择策略（依次降级）：
         1. WDA 精确 XPath 匹配
@@ -1436,7 +1442,7 @@ class iOSBase(HKIOSPaymentMixin):
         4. 物理坐标兜底
 
         :param tag: 日志标签。
-        :param car_type: 车型标识，"charter"=包車價的士 / "meter"=打錶的士。
+        :param car_type: 车型标识，"charter"=包車價的士 / "meter"=打錶的士 / "online"=網約車經濟型。
         """
         # 根据车型选择对应的定位策略
         if car_type == "charter":
@@ -1445,6 +1451,12 @@ class iOSBase(HKIOSPaymentMixin):
             poco_regex = E.CHARTER_CAR_POCO_REGEX
             fallback_coord = E.CHARTER_CAR_FALLBACK_COORD
             car_name = E.CHARTER_CAR_LABEL
+        elif car_type == "online":
+            xpath_exact = E.ONLINE_CAR_XPATH_EXACT
+            xpath_contains = E.ONLINE_CAR_XPATH_CONTAINS
+            poco_regex = E.ONLINE_CAR_POCO_REGEX
+            fallback_coord = E.ONLINE_CAR_FALLBACK_COORD
+            car_name = E.ONLINE_CAR_LABEL
         else:
             xpath_exact = E.METER_CAR_XPATH_EXACT
             xpath_contains = E.METER_CAR_XPATH_CONTAINS
@@ -2097,6 +2109,7 @@ class iOSBase(HKIOSPaymentMixin):
         车型与支付方式选择时机：
         - 打錶的士：选车型 → 选支付方式（面板）→ 確認選擇 → 確認呼叫
         - 包車價的士：选车型 → 確認呼叫 → 预付页面选支付方式 → 確認支付並呼叫
+        - 網約車經濟型：选车型 → 確認呼叫 → 预付页面选支付方式 → 確認支付並呼叫
 
         :param tag: 日志标签。
         :param payment: 支付方式标识（cash/epayment/alipay/bankcard）。
@@ -2204,6 +2217,11 @@ class iOSBase(HKIOSPaymentMixin):
             page_texts = self._ios_get_all_texts(self.client)
             logger.info(f"  [{tag} {wait_sec}s] 页面文本: {page_texts[:200]}")
 
+            # 拒绝下单弹窗优先于背景的“司机/取消订单/收银台”文案。
+            # 这里只分类，进入旧单前还需原生弹窗及唯一按钮核验。
+            if any("未完成" in t and ("訂單" in t or "订单" in t) for t in page_texts):
+                return "ongoing_order"
+
             if any(kw in t for t in page_texts for kw in E.ORDER_FAIL_KEYWORDS):
                 logger.warning(f"  [{tag} {wait_sec*2}s] 下单失败")
                 result = "fail"
@@ -2224,13 +2242,6 @@ class iOSBase(HKIOSPaymentMixin):
             if any(kw in text for text in page_texts for kw in E.ESTIMATE_UPDATED_KEYWORDS):
                 logger.warning("【%s】检测到预估更新提示，返回同路线重选流程", tag)
                 return "estimate_updated"
-
-            # 检测"未完成訂單"弹窗 → 返回让调用方处理
-            if any(("未完成" in t and ("訂單" in t or "订单" in t))
-                   for t in page_texts):
-                logger.warning(f"  [{tag} {wait_sec*2}s] 检测到'未完成訂單'弹窗")
-                result = "ongoing_order"
-                break
 
             # 检测包車價的士温馨提示页，点击"我知道了，準備出發"
             if any(kw in t for t in page_texts for kw in ["溫馨提示", "温馨提示", "我知道了", "準備出發", "准备出发"]):

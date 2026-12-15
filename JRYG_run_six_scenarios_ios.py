@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""香港iOS包车与打表批量入口；保留原文件名，当前执行五个场景。
+"""香港iOS包车与打表批量入口；保留原文件名，当前执行七个场景。
 
+直接运行本入口才允许发送钉钉批次摘要；调试传入--no-dingtalk强制静默。
 传入--collect-only只收集用例，不准备设备或执行订单。
 """
 
@@ -10,7 +11,7 @@ import sys
 from typing import Optional, Sequence
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Optional[Sequence[str]] = None, *, manual_run: bool = False) -> int:
     project = Path(__file__).resolve().parent
     python = project / ".venv/bin/python"
     runner = project / "runners/JRYG_run_hk_ios.sh"
@@ -25,6 +26,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 2
 
     args = list(sys.argv[1:] if argv is None else argv)
+    silent = not manual_run or "--no-dingtalk" in args or any(
+        arg in args for arg in ("--collect-only", "--co", "--help", "-h", "--retry-failed", "--charter-bankcard-only")
+    )
+    args = [arg for arg in args if arg != "--no-dingtalk"]
+    environment = os.environ.copy()
+    if environment.get("HK_IOS_SCHEDULE_NOTIFICATION_MARKER") or environment.get("HK_IOS_SCHEDULE_SCOPE"):
+        silent = True
+    environment["HK_IOS_DINGTALK_SOURCE"] = "" if silent else Path(__file__).name
+    if silent:
+        environment["HK_IOS_DINGTALK_ENABLED"] = "0"
+    else:
+        environment.setdefault("HK_IOS_DINGTALK_ENABLED", "1")
+    print("[钉钉报告] 本次静默，不发送群消息。" if environment["HK_IOS_DINGTALK_ENABLED"].strip().lower()
+          not in ("1", "true", "yes", "on") else "[钉钉报告] 手动入口：批次结束后发送一次摘要。", flush=True)
     if "--charter-bankcard-only" in args:
         if args != ["--charter-bankcard-only"]:
             print("银行卡单例模式不能与其他场景或参数组合。", file=sys.stderr)
@@ -45,12 +60,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print("香港乘客端iOS：只跑上次批次失败的场景", flush=True)
         batch_arg = "--retry-failed"
     else:
-        print("香港乘客端iOS：包车两例 + 打表三例（共五例）", flush=True)
+        print("香港乘客端iOS：包车两例 + 打表三例 + 网约车两例（共七例）", flush=True)
         batch_arg = "--batch"
     print("乘客端 UI 下单与支付，司机按 driver_api.enabled 配置使用接口辅助；仅确认安全的失败可重试，不重复付款。", flush=True)
     print("请连接USB并信任开发者证书；会检测锁屏并尝试解锁，密码锁无法自动通过时请手动解锁。", flush=True)
     print(f"报告目录：{project / 'report/batches'}", flush=True)
-    environment = os.environ.copy()
     environment["HK_IOS_PYTHON"] = str(python)
     os.execve("/bin/bash", ["/bin/bash", str(runner), batch_arg, *args], environment)
     return 0
@@ -58,7 +72,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
 if __name__ == "__main__":
     try:
-        raise SystemExit(main())
+        raise SystemExit(main(manual_run=True))
     except OSError as exc:
         print(f"启动失败：{exc}", file=sys.stderr)
         raise SystemExit(2)

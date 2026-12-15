@@ -1,5 +1,6 @@
 """付款前异常保护：只使用XML与Mock，不读取凭据或操作设备。"""
 from decimal import Decimal
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, PropertyMock
 import xml.etree.ElementTree as ET
@@ -1372,6 +1373,68 @@ def test_wallet_split_fields_fail_closed(fault):
         panel.append(item)
     with pytest.raises(RuntimeError):
         payment.alipay_bound_document(root, ORDER, expected)
+
+
+@pytest.mark.parametrize("hidden_document", [False, True])
+@pytest.mark.parametrize("combined_rows", [(4,), (6,), (4, 6)])
+def test_wallet_combined_currency_amount_layouts(hidden_document, combined_rows):
+    root, panel = split_wallet_page(hidden_document)
+    for index in combined_rows:
+        box = panel[index]
+        text = " ".join(child.get("value") for child in box)
+        box[0].attrib.update(label=text, name=text, value=text)
+        box.remove(box[1])
+    assert payment.alipay_bound_document(root, ORDER, "5") is root[0]
+
+
+def device_wallet_page():
+    return ET.parse(Path(__file__).parent / "fixtures/alipay_device/combined_amount.xml").getroot()
+
+
+def test_wallet_real_device_combined_amount_replay():
+    root = device_wallet_page()
+    web = payment.alipay_bound_document(root, ORDER, "5.00")
+    assert web.tag == "XCUIElementTypeWebView"
+    page = payment.classify_payment_page(ET.tostring(root, encoding="unicode"))
+    assert page["state"] == "web"
+    assert len(page["pay_nodes"]) == 1
+
+
+@pytest.mark.parametrize("fault", ["wrong_order", "wrong_amount", "wrong_total", "currency",
+                                 "missing_currency", "extra_text", "too_many_decimals", "negative",
+                                 "conflicting_attrs", "hidden", "disabled", "hidden_box", "disabled_box",
+                                 "duplicate_value", "extra_wrapper", "outside_document", "duplicate_label"])
+def test_wallet_real_device_combined_amount_fail_closed(fault):
+    root = device_wallet_page()
+    panel = next(n for n in root.iter() if n.get("label") == "simulation-wallet")
+    order, amount, total = panel[4][0], panel[6][0], panel[8][0]
+    replacement = {
+        "wrong_order": (order, "OTHER-ORDER"), "wrong_amount": (amount, "HKD 6.00"),
+        "wrong_total": (total, "HKD 6.00"), "currency": (amount, "USD 5.00"),
+        "missing_currency": (amount, "5.00"), "extra_text": (amount, "HKD 5.00 paid"),
+        "too_many_decimals": (amount, "HKD 5.000"), "negative": (amount, "HKD -5.00"),
+    }
+    if fault in replacement:
+        item, value = replacement[fault]
+        item.attrib.update(label=value, name=value, value=value)
+    elif fault == "conflicting_attrs":
+        amount.set("value", "HKD 6.00")
+    elif fault in ("hidden", "disabled"):
+        amount.set("visible" if fault == "hidden" else "enabled", "false")
+    elif fault in ("hidden_box", "disabled_box"):
+        panel[6].set("visible" if fault == "hidden_box" else "enabled", "false")
+    elif fault == "duplicate_value":
+        panel[6].append(ET.fromstring(ET.tostring(amount)))
+    elif fault == "extra_wrapper":
+        panel[6].remove(amount)
+        wrapper = node(panel[6], "Other", x="163", y="259", width="201", height="20")
+        wrapper.append(amount)
+    elif fault == "outside_document":
+        amount.set("x", "999")
+    elif fault == "duplicate_label":
+        panel.append(ET.fromstring(ET.tostring(panel[5])))
+    with pytest.raises(RuntimeError):
+        payment.alipay_bound_document(root, ORDER, "5.00")
 
 
 def test_wallet_success_is_pending_and_persists_when_page_goes_blank(postpaid_ui):

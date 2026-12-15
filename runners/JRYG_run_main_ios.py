@@ -6,7 +6,7 @@
   1. 初始化运行所需目录（报告、日志、截图、配置）
   2. 收集所有 iOS 专用测试文件（cases/ 目录下 JRYG_test_ios_*.py）
   3. 通过 pytest 执行测试，生成 HTML 报告
-  4. --batch依次执行五例；仅确认安全的失败可重试，签名配置失败停止批次
+  4. --batch依次执行七例；仅确认安全的失败可重试，签名配置失败停止批次
   5. 单例报告及批次结果保存到report/batches/时间戳，不覆盖每日历史；批次禁止重叠
 
 测试用例组合（车型 × 支付方式）：
@@ -554,13 +554,15 @@ def run_batch(case_files, extra_args, *, run_case=None, report_dir=None, platfor
 
 
 def batch_order(case_files):
-    """包车两渠道在前，打表线上支付在后，现金最后；保留全部已有场景。"""
+    """包车两渠道在前，打表线上支付在后，现金最后；网约车经济型在打表之后。"""
     names = (
         "JRYG_test_ios_charter_alipay_order.py",
         "JRYG_test_ios_charter_bankcard_order.py",
         "JRYG_test_ios_meter_epayment_alipay_order.py",
         "JRYG_test_ios_meter_epayment_bankcard_order.py",
         "JRYG_test_ios_meter_cash_order.py",
+        "JRYG_test_ios_online_alipay_order.py",
+        "JRYG_test_ios_online_bankcard_order.py",
     )
     ranks = {name: index for index, name in enumerate(names)}
     return sorted(case_files, key=lambda path: ranks.get(Path(path).name, len(ranks)))
@@ -612,7 +614,7 @@ def run_tests(argv=None):
     3. 组装 pytest 参数（-v -s --html 报告）
     4. 执行 pytest 并返回退出码
 
-    :param argv: --batch顺序执行五例、逐例清理和等待10秒；--case保留独立场景入口。
+    :param argv: --batch顺序执行七例、逐例清理和等待10秒；--case保留独立场景入口。
     无--batch时兼容原pytest会话；--batch的收集/帮助不启动设备，不等待。
     每个批量场景通过Shell准备WDA，仅--case运行pytest，不递归进入批量。
     :return: pytest 退出码（0=成功，非 0=有失败或错误）。
@@ -662,6 +664,9 @@ def run_tests(argv=None):
         # 包車價的士：Alipay HK / 信用卡/扣帳卡
         os.path.join(BASE_DIR, "cases", "JRYG_test_ios_charter_alipay_order.py"),
         os.path.join(BASE_DIR, "cases", "JRYG_test_ios_charter_bankcard_order.py"),
+        # 網約車經濟型：Alipay HK / 信用卡/扣帳卡
+        os.path.join(BASE_DIR, "cases", "JRYG_test_ios_online_alipay_order.py"),
+        os.path.join(BASE_DIR, "cases", "JRYG_test_ios_online_bankcard_order.py"),
     ]
 
     if options.case:
@@ -704,7 +709,7 @@ def run_tests(argv=None):
                 print(f"[接口采集] 配置加载失败（{type(exc).__name__}），本轮禁用采集，不影响 UI 测试。", flush=True)
     if options.batch or options.retry_failed:
         if options.batch:
-            print("[顺序] 包车Alipay HK → 包车银行卡 → 打表电子支付Alipay HK → 打表电子支付银行卡 → 打表现金", flush=True)
+            print("[顺序] 包车Alipay HK → 包车银行卡 → 打表电子支付Alipay HK → 打表电子支付银行卡 → 打表现金 → 网约车Alipay HK → 网约车银行卡", flush=True)
         if not read_only:
             return run_batch(existing_files, extra_args, report_dir=options.api_output, api_config=api_config)
 

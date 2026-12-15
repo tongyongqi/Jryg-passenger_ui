@@ -1,0 +1,14 @@
+[
+  {
+    "fixture": "detail_0.xml",
+    "source": "report/diagnostics/existing_order_readonly_20261215_175410/detail_0.xml",
+    "source_sha256": "22ffdb989ecd0e71ccadca34a5f960c81e2b6d11d77f5751ebbe36d126a6364b",
+    "redactions": "order identity, unrelated text and processId only; preserved hierarchy, visibility, enabled, geometry and relevant UI fields"
+  },
+  {
+    "fixture": "detail_1.xml",
+    "source": "report/diagnostics/existing_order_readonly_20261215_175410/detail_1.xml",
+    "source_sha256": "22ffdb989ecd0e71ccadca34a5f960c81e2b6d11d77f5751ebbe36d126a6364b",
+    "redactions": "order identity, unrelated text and processId only; preserved hierarchy, visibility, enabled, geometry and relevant UI fields"
+  }
+]

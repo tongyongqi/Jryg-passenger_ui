@@ -271,9 +271,10 @@ def _alipay_split_confirmation(web, visible, parents, overrides):
     positions = [children.index(field) for field in fields]
     if positions != sorted(positions):
         raise RuntimeError("钱包正文分栏顺序不符，不付款")
-    for index, count in zip(positions, (1, 2, 2)):
+    for row_index, index in enumerate(positions):
         box = children[index + 1] if index + 1 < len(children) else None
-        if box is None or box.tag != "XCUIElementTypeOther" or not available(box) or len(box) != count:
+        counts = (1,) if row_index == 0 else (1, 2)
+        if box is None or box.tag != "XCUIElementTypeOther" or not available(box) or len(box) not in counts:
             raise RuntimeError("钱包正文值容器不符，不付款")
         values = []
         for item in box:
@@ -283,6 +284,12 @@ def _alipay_split_confirmation(web, visible, parents, overrides):
             if len(texts) != 1:
                 raise RuntimeError("钱包正文分栏值缺失或冲突，不付款")
             values.append(texts.pop())
+        if row_index > 0 and len(values) == 1:
+            # 真机 Safari 会把「HKD 5.00」合并成一个 StaticText；只接受完整金额字段。
+            match = re.fullmatch(r"(HKD)\s+([0-9]+(?:\.[0-9]{1,2})?)", values[0])
+            if match is None:
+                raise RuntimeError("钱包正文合并金额或币种不符，不付款")
+            values = list(match.groups())
         rows.append(values)
     (order,), (currency, amount), (total_currency, total) = rows
     if currency != "HKD" or total_currency != "HKD" or payment_amount(amount) != payment_amount(total):
@@ -387,9 +394,19 @@ def bank_panel_amount(form, nodes):
                 if re.fullmatch(r"\d+(?:\.\d{1,2})?", node.get(key, "").strip())}
                for node in siblings]
     amounts = [values for values in amounts if values]
-    if len(currencies) != 1 or len(amounts) != 1 or len(amounts[0]) != 1:
-        raise RuntimeError("银行卡同面板港币金额缺失或不唯一，不提交")
-    return next(iter(amounts[0]))
+    if len(currencies) == 1 and len(amounts) == 1 and len(amounts[0]) == 1:
+        return next(iter(amounts[0]))
+    # 兼容 iOS 27.x WDA 输出：货币标记与金额合并在同一 StaticText（如 "HK$ 19.40"）
+    combined = set()
+    combined_pattern = re.compile(r"(?:HK[$]|HKD)\s*(\d+(?:\.\d{1,2})?)")
+    for node in siblings:
+        for key in ("label", "name", "value"):
+            match = combined_pattern.fullmatch(" ".join(node.get(key, "").split()))
+            if match:
+                combined.add(payment_amount(match.group(1)))
+    if len(combined) == 1:
+        return next(iter(combined))
+    raise RuntimeError("银行卡同面板港币金额缺失或不唯一，不提交")
 
 
 def _holder_titles_scrolled(root, web, nodes, overrides, focus_anchor):
@@ -592,6 +609,10 @@ def anchored_bank_field(root, labels, anchor):
     anchor_scope, live_scope = bank_window_scope(anchor), bank_window_scope(root)
     if anchor_scope.tag != live_scope.tag or payment_node_bounds(anchor_scope) != payment_node_bounds(live_scope):
         raise BankFieldVerificationError("payment_window_bounds_changed")
+    # 键盘弹出时页面结构会动态变化（Other 层级增加、隐藏容器 bounds 微变），
+    # 需要宽松匹配；键盘不可见时保持严格检查。
+    keyboard_visible = any(k.tag == "XCUIElementTypeKeyboard" and k.get("visible") == "true"
+                           for k in root.iter("XCUIElementTypeKeyboard"))
 
     def key(tree, node):
         return bank_window_path_key(payment_node_xpath(tree, node))
@@ -644,7 +665,37 @@ def anchored_bank_field(root, labels, anchor):
             if live is None:
                 node_bounds = payment_node_bounds(node)
                 candidates = current_by_bounds.get((node.tag, node_bounds), [])
-                live = candidates[0] if len(candidates) == 1 else None
+                # anchor override 一定是 visible=false，优先选择同样 hidden 的候选
+                hidden_candidates = [c for c in candidates if c.get("visible") == "false"]
+                if len(hidden_candidates) == 1:
+                    live = hidden_candidates[0]
+                elif len(candidates) == 1:
+                    live = candidates[0]
+            # 兼容 iOS 27.x：键盘弹出后隐藏容器 y/height 微变，按 tag+width+visible 模糊匹配
+            if live is None:
+                node_w = node.get("width", "")
+                node_h = float(node.get("height") or 0)
+                fuzzy = [n for n in live_scope.iter()
+                         if n.tag == node.tag and n.get("width") == node_w
+                         and n.get("visible") == "false" and n.get("enabled") == node.get("enabled")]
+                # 大尺寸覆盖层（height>100）用 width+height 近似匹配
+                if node_h > 100:
+                    fuzzy = [n for n in fuzzy if abs(float(n.get("height") or 0) - node_h) <= 60]
+                # 小尺寸页脚（height<=100）：仅当 height 确实变化时启用模糊匹配
+                # （iOS 27.x WDA 可能将 10px→11px），height 不变但 y 变化的视为结构异常
+                else:
+                    fuzzy = [n for n in fuzzy
+                             if float(n.get("height") or 0) != node_h
+                             and abs(float(n.get("height") or 0) - node_h) <= 2]
+                if len(fuzzy) == 1:
+                    live = fuzzy[0]
+                elif len(fuzzy) > 1:
+                    # 按 ancestor 是否包含按钮缩小候选（anchor override 通常包含付款按钮）
+                    anchor_has_button = any(child.tag == "XCUIElementTypeButton" for child in node.iter())
+                    if anchor_has_button:
+                        with_button = [n for n in fuzzy if any(child.tag == "XCUIElementTypeButton" for child in n.iter())]
+                        if len(with_button) == 1:
+                            live = with_button[0]
             if live is None or live.tag != node.tag or live.get("enabled") != node.get("enabled"):
                 raise BankFieldVerificationError("layout_container_changed")
             if live.get("visible") != "false":
@@ -654,7 +705,7 @@ def anchored_bank_field(root, labels, anchor):
             node_h = float(node.get("height") or 0)
             live_h = float(live.get("height") or 0)
             if node_h <= 100:
-                if live_h != node_h:
+                if abs(live_h - node_h) > 2:
                     raise BankFieldVerificationError("hidden_container_bounds_changed")
             elif live_h < node_h:
                 raise BankFieldVerificationError("hidden_container_bounds_changed")
@@ -666,6 +717,11 @@ def anchored_bank_field(root, labels, anchor):
             live_form, _, _ = _bank_card_context(root, root_overrides)
         except RuntimeError:
             live_form = None
+    if live_form is None and keyboard_visible and overrides:
+        try:
+            live_form, _, _ = _bank_card_context(root, overrides)
+        except RuntimeError:
+            live_form = None
     if live_form is None:
         live_form = current.get(key(anchor, form))
     if live_form is None or not payment_node_available(live_form, parents):
@@ -674,7 +730,7 @@ def anchored_bank_field(root, labels, anchor):
     live_webs = [key(root, node) for node in live_scope.iter("XCUIElementTypeWebView")]
     if len(anchor_webs) != len(live_webs):
         raise BankFieldVerificationError("webview_structure_changed")
-    if not root_overrides:
+    if not root_overrides and not (keyboard_visible and overrides):
         if anchor_webs != live_webs:
             raise BankFieldVerificationError("webview_structure_changed")
     for aw, lw in zip(anchor_webs, live_webs):
@@ -714,7 +770,7 @@ def anchored_bank_field(root, labels, anchor):
             continue
         if len(matched) != 1:
             raise BankFieldVerificationError("field_role_ambiguous_" + role_name)
-        if root_overrides:
+        if root_overrides or (keyboard_visible and overrides):
             anchor_field_key = re.sub(r"/XCUIElementType(?:TextField|SecureTextField)\[\d+\]",
                                       "/XCUIElementTypeTextField",
                                       re.sub(r"/XCUIElementTypeOther\[\d+\](?=/)", "/XCUIElementTypeOther", key(anchor, original)))
@@ -732,7 +788,7 @@ def anchored_bank_field(root, labels, anchor):
             selected = live
     pay = bank_submit_button(anchor)
     live_pay = None
-    if root_overrides and live_form is not None:
+    if (root_overrides or (keyboard_visible and overrides)) and live_form is not None:
         pay_candidates = [n for n in live_form.iter() if n.tag == "XCUIElementTypeButton" and bank_button_amount(n) is not None]
         if len(pay_candidates) == 1:
             live_pay = pay_candidates[0]
@@ -1683,6 +1739,10 @@ class HKIOSPaymentMixin:
         label = "信用卡或扣帳卡" if payment == "bankcard" else "Alipay HK"
         self._ios_wait_postpaid_control(tag, label)
         root = ET.fromstring(self._ios_get_source_xml())
+        if isinstance(getattr(self, "_existing_order_profile", None), tuple):
+            from ui_framework.JRYG_existing_order import validate_recovery_payment_context
+
+            validate_recovery_payment_context(self, root, payment)
         channel, selected = postpaid_channel_state(root, label)
         if not selected:
             if getattr(self, "_postpaid_channel_attempted", False) is True:
@@ -1715,6 +1775,22 @@ class HKIOSPaymentMixin:
         elements = self.client(xpath=payment_node_xpath(root, fresh["button"])).find_elements()
         if len(elements) != 1 or not elements[0].displayed or not elements[0].enabled:
             raise RuntimeError(f"{tag}: 确认支付按钮实时核验失败，不付款")
+        if isinstance(getattr(self, "_existing_order_profile", None), tuple):
+            # 旧单需在实时查找控件后再次验证身份，不能对换单后的同布局按钮付款。
+            verified = ET.fromstring(self._ios_get_source_xml())
+            latest = self._ios_postpaid_guard(tag, root=verified)
+            validate_recovery_payment_context(self, verified, payment, require_selected=True)
+            _, still_selected = postpaid_channel_state(verified, label)
+            if (not still_selected
+                    or payment_node_bounds(latest["button"]) != payment_node_bounds(fresh["button"])):
+                raise RuntimeError(f"{tag}: 旧单提交前页面或渠道变化，不付款")
+            current = self.client(xpath=payment_node_xpath(verified, latest["button"])).find_elements()
+            previous_id = getattr(elements[0], "id", None)
+            if (len(current) != 1 or not current[0].displayed or not current[0].enabled
+                    or not isinstance(previous_id, str) or not previous_id
+                    or current[0].id != previous_id):
+                raise RuntimeError(f"{tag}: 旧单确认支付实时控件身份变化，不付款")
+            elements = current
         self._postpaid_confirm_attempted = True
         try:
             elements[0].tap()
@@ -2209,7 +2285,14 @@ class HKIOSPaymentMixin:
                 return False
             if order_state == "unpaid":
                 root = ET.fromstring(page["source"])
-                alipay_bound_document(root, self._postpaid_bound_order, self._postpaid_amount)
+                try:
+                    alipay_bound_document(root, self._postpaid_bound_order, self._postpaid_amount)
+                except RuntimeError:
+                    # iOS 27.x Safari 页面可能加载延迟，等待后重试一次
+                    time.sleep(3)
+                    page = self._ios_payment_page()
+                    root = ET.fromstring(page["source"])
+                    alipay_bound_document(root, self._postpaid_bound_order, self._postpaid_amount)
             nodes = page["pay_nodes"] if page["state"] in ("web", "sdk") else []
         elif text_kw in ("打開", "打开", "Open"):
             nodes = page["return_nodes"] if page["return_open_label"] == text_kw else []
@@ -2246,7 +2329,19 @@ class HKIOSPaymentMixin:
             if len(candidates) != 1 or payment_node_bounds(candidates[0]) != bounds:
                 raise RuntimeError("Pay Now实时页面按钮或位置变化，不点击")
             root = fresh["root"]
-            alipay_bound_document(root, self._postpaid_bound_order, self._postpaid_amount)
+            try:
+                alipay_bound_document(root, self._postpaid_bound_order, self._postpaid_amount)
+            except RuntimeError:
+                # iOS 27.x Safari 页面可能加载延迟，等待后重试一次
+                time.sleep(3)
+                fresh = self._ios_payment_page()
+                if self._ios_check_payment_result("Pay Now", fresh) or fresh["bundle"] != page["bundle"]:
+                    return False
+                root = fresh["root"]
+                candidates = fresh["pay_nodes"]
+                if len(candidates) != 1 or payment_node_bounds(candidates[0]) != bounds:
+                    raise RuntimeError("Pay Now加载后按钮或位置变化，不点击")
+                alipay_bound_document(root, self._postpaid_bound_order, self._postpaid_amount)
             xpath = payment_node_xpath(root, candidates[0])
             controls = self.client(xpath=xpath).find_elements()
             if len(controls) != 1 or not controls[0].displayed or not controls[0].enabled:

@@ -273,23 +273,33 @@ class DriverAPI:
         api.confirm_bill(fare="5", surcharge="0")  # 确认账单
     """
 
-    def __init__(self, base_url=None, mobile=None, code=None):
+    def __init__(self, base_url=None, mobile=None, code=None, biz_type=1, car_id=0):
         """初始化接口客户端。
 
         :param base_url: API 域名；留空自动推导。
         :param mobile: 司机手机号；留空从 config 读取。
         :param code: 验证码；留空从 config 读取。
+        :param biz_type: 业务类型，1=出租车（默认），2=网约车。
+        :param car_id: 出车车辆 ID；0 表示由服务端选择默认车辆。
         """
         self.base_url = base_url or _resolve_base_url()
         driver_config = SETTINGS.get("driver") or {}
         self.mobile = mobile or os.environ.get("HK_DRIVER_MOBILE") or driver_config.get("mobile")
         self.code = code or os.environ.get("HK_DRIVER_UI_CODE") or driver_config.get("code")
+        self.biz_type = int(biz_type)
+        self.car_id = int(car_id)
+        if self.biz_type not in (1, 2):
+            raise ValueError("biz_type 只能为 1（出租车）或 2（网约车）")
+        if self.car_id < 0:
+            raise ValueError("car_id 不得为负")
         self.token = None
         self.driver_id = None
         self.order_no = None
         self.session = requests.Session()
         self._socket = None  # Socket 位置上报客户端
-        logger.info("【司机接口】base_url=%s, mobile=%s", self.base_url, self.mobile)
+        biz_label = "出租车" if self.biz_type == 1 else "网约车"
+        logger.info("【司机接口】base_url=%s, mobile=%s, biz_type=%s(%s), car_id=%s",
+                    self.base_url, self.mobile, self.biz_type, biz_label, self.car_id)
 
     # ==================== 内部方法 ====================
 
@@ -571,7 +581,14 @@ class DriverAPI:
         return int(value)
 
     @classmethod
-    def _select_outcar_taxi(cls, data):
+    def _select_outcar_vehicle(cls, data, biz_type=1, preferred_car_id=0):
+        """从出车异常的车辆选择列表中选取一辆车。
+
+        :param data: 出车响应的 data 字段。
+        :param biz_type: 业务类型，1=出租车，2=网约车。
+        :param preferred_car_id: 优先选择的车辆 ID；0 表示选默认车。
+        :return: 选中的 car_id。
+        """
         exceptions = data.get("exception_list")
         if (not isinstance(exceptions, list) or len(exceptions) != 1
                 or not isinstance(exceptions[0], dict) or exceptions[0].get("type") != 100):
@@ -579,46 +596,58 @@ class DriverAPI:
         groups = exceptions[0].get("car_list")
         if not isinstance(groups, list):
             raise RuntimeError("司机出车缺少车辆选择列表")
-        taxis = []
+        vehicles = []
         for group in groups:
             if not isinstance(group, dict):
                 raise RuntimeError("司机出车车辆分组格式不正确")
-            if group.get("biz_type") != 1:
+            if group.get("biz_type") != biz_type:
                 continue
             cars = group.get("cars")
             if not isinstance(cars, list) or any(not isinstance(car, dict) for car in cars):
-                raise RuntimeError("司机的士车辆列表格式不正确")
-            taxis.extend(cars)
-        ids = [cls._positive_car_id(car.get("car_id")) for car in taxis]
+                biz_label = "出租车" if biz_type == 1 else "网约车"
+                raise RuntimeError(f"司机{biz_label}车辆列表格式不正确")
+            vehicles.extend(cars)
+        ids = [cls._positive_car_id(car.get("car_id")) for car in vehicles]
         if not ids or len(set(ids)) != len(ids):
-            raise RuntimeError("司机没有唯一可用的的士车辆列表，不选择网约车")
-        defaults = [car for car in taxis if car.get("default_outcar") is True]
+            biz_label = "出租车" if biz_type == 1 else "网约车"
+            raise RuntimeError(f"司机没有唯一可用的{biz_label}车辆列表")
+        if preferred_car_id:
+            matched = [cid for cid in ids if cid == preferred_car_id]
+            if len(matched) != 1:
+                biz_label = "出租车" if biz_type == 1 else "网约车"
+                raise RuntimeError(f"指定的{biz_label} car_id={preferred_car_id} 不在可用列表中")
+            return preferred_car_id
+        defaults = [car for car in vehicles if car.get("default_outcar") is True]
         if len(defaults) == 1:
             return cls._positive_car_id(defaults[0]["car_id"])
-        if len(taxis) == 1:
+        if len(vehicles) == 1:
             return ids[0]
-        raise RuntimeError("司机有多辆的士且默认出车车辆不唯一，停止，不任取第一辆")
+        biz_label = "出租车" if biz_type == 1 else "网约车"
+        raise RuntimeError(f"司机有多辆{biz_label}且默认出车车辆不唯一，停止，不任取第一辆")
 
     def go_online(self):
         """处理一次明确的选车提示；回读出车状态确认上线后启动位置上报。"""
         latitude, longitude = self.initial_location()
-        logger.info("【司机接口】申请出车，定位：蟹洞 Crab Cave(%s, %s)", latitude, longitude)
-        body = {"car_id": "0", "event_source": "1", "lat": latitude, "lng": longitude,
-                "status": HANDLE_ONLINE}
+        biz_label = "出租车" if self.biz_type == 1 else "网约车"
+        logger.info("【司机接口】申请出车（%s），定位：蟹洞 Crab Cave(%s, %s)",
+                    biz_label, latitude, longitude)
+        body = {"car_id": str(self.car_id) if self.car_id else "0", "event_source": "1",
+                "lat": latitude, "lng": longitude, "status": HANDLE_ONLINE}
         self._refresh_http_connections()
         response = self._post(PATH_HANDLE_WORK_STATUS, body)
         data = self._outcar_data(response)
         selected_car_id = None
         if data.get("exception") is True:
-            selected_car_id = self._select_outcar_taxi(data)
-            logger.info("【司机接口】服务端要求选择出车车辆，确认的士 car_id=%s，不选择网约车", selected_car_id)
+            selected_car_id = self._select_outcar_vehicle(data, biz_type=self.biz_type,
+                                                          preferred_car_id=self.car_id)
+            logger.info("【司机接口】服务端要求选择出车车辆，确认%s car_id=%s", biz_label, selected_car_id)
             response = self._post(PATH_HANDLE_WORK_STATUS, dict(body, car_id=str(selected_car_id)))
             data = self._outcar_data(response)
         if data.get("exception") is not False or data.get("exception_list") != []:
             raise RuntimeError("司机出车业务未完成，停止，不重复选车或启动听单")
         car_info = data.get("car_info")
-        if not isinstance(car_info, dict) or car_info.get("biz_type") != 1:
-            raise RuntimeError("司机出车未确认的士车型，停止，不使用网约车接的士订单")
+        if not isinstance(car_info, dict) or car_info.get("biz_type") != self.biz_type:
+            raise RuntimeError(f"司机出车未确认{biz_label}车型，停止")
         car_id = self._positive_car_id(car_info.get("car_id"))
         if selected_car_id is not None and car_id != selected_car_id:
             raise RuntimeError("司机出车返回车辆与本次选择不一致，停止")
@@ -627,7 +656,7 @@ class DriverAPI:
             actual = repr(status) if type(status) in (int, bool) or status is None else f"<{type(status).__name__}>"
             raise RuntimeError(f"司机出车状态回读未确认在线：is_online 预期2（已出车），实际{actual}；"
                                "停止，不重复出车或继续派单")
-        logger.info("【司机接口】已确认的士出车成功且在线，car_id=%s，is_online=2", car_id)
+        logger.info("【司机接口】已确认%s出车成功且在线，car_id=%s，is_online=2", biz_label, car_id)
         self._start_socket_location()
         return response
 
@@ -896,7 +925,7 @@ class DriverAPI:
     def run_full_flow(self, car_type="meter", fare=None, surcharge=None):
         """执行完整司机端接口流程（出车→接单→流转→账单）。
 
-        :param car_type: 车型 "meter"（打表）或 "charter"（包车）
+        :param car_type: 车型 "meter"（打表）或 "charter"（包车）或 "online"（网约车经济型）
         :param fare: 车费（打表必传）
         :param surcharge: 附加费（可选）
         :return: 订单号
@@ -928,7 +957,14 @@ class DriverAPIFlow:
 
     def __init__(self, args, api=None):
         self.args = args
-        self.api = api or DriverAPI(mobile=args.mobile, code=args.code)
+        if api is None:
+            driver_api_cfg = SETTINGS.get("driver_api") or {}
+            biz_type = driver_api_cfg.get("biz_type", 1)
+            car_id = driver_api_cfg.get("car_id", 0)
+            self.api = DriverAPI(mobile=args.mobile, code=args.code,
+                                 biz_type=biz_type, car_id=car_id)
+        else:
+            self.api = api
         self.order_no = None
         self.last_phase = "unknown"
         self.awaiting_new_order = False
@@ -950,27 +986,47 @@ class DriverAPIFlow:
         if socket is None or not socket.confirm_location(timeout=self.args.step_timeout):
             raise RuntimeError("司机定位与心跳回执未确认，停止，不继续下单或流转")
 
-    def prepare(self):
-        """下单前仅登录和检查遗留订单，不出车、不启动 Socket。"""
+    def prepare(self, *, allow_existing_inspection=False):
+        """登录后只读检查；显式检查模式仅允许转乘客查看，绝不出车或接续旧单。"""
         self.api.initial_location()
         self.last_phase = "login"
         self.api.login()
         self.last_phase = "prepared"
+        pending = set()
         for response, allow_empty in ((self.api.get_serving_order(), False),
                                       (self.api._get(PATH_POLLING, {"order_type": "0"}), True)):
             old_order = self._order_number(response, allow_empty=allow_empty)
             if old_order:
                 self.completed_before_run.add(str(old_order))
-                raise DriverExistingOrderError("司机存在遗留或已派发订单，阻断新单；保留现场，不接续、不取消")
+                pending.add(str(old_order))
+                if not allow_existing_inspection:
+                    raise DriverExistingOrderError("司机存在遗留或已派发订单，阻断新单；保留现场，不接续、不取消")
+        self.pending_existing_orders = pending
         self.api.order_no = None
-        self._prepared = True
+        self._prepared = not pending
         self.last_phase = "prepared"
         return False
+
+    def verify_no_existing_orders(self):
+        """旧单处理后只读复查；不重新登录、不改司机状态，未清空不得创建新单。"""
+        if not getattr(self, "pending_existing_orders", set()):
+            return
+        for path, params, allow_empty in ((PATH_SERVING_ORDER, {}, False),
+                                          (PATH_POLLING, {"order_type": "0"}, True)):
+            response = self.api._get(path, params, timeout=min(DEFAULT_TIMEOUT, 10), refresh_token=False)
+            if not isinstance(response, dict) or type(response.get("code")) is not int or response["code"] not in (10000, 0, 200):
+                raise DriverExistingOrderError("司机旧单复查失败，不创建新单")
+            if self._order_number(response, allow_empty=allow_empty):
+                raise DriverExistingOrderError("司机仍有遗留或已派发订单，不创建新单")
+        self.pending_existing_orders = set()
+        self._prepared = True
 
     def ensure_online(self, resume_existing=False):
         """乘客下单成功后出车；保留直接调用时的准备步骤兼容。"""
         if self._online_attempted:
             raise RuntimeError("司机出车已尝试，禁止重复出车或重新下单")
+        if getattr(self, "pending_existing_orders", set()):
+            raise DriverExistingOrderError("司机旧单尚未完成复核，不出车、不重新登录")
         if not self._prepared:
             self.prepare()
         self._online_attempted = True
@@ -992,6 +1048,8 @@ class DriverAPIFlow:
         if returned and returned != {self.bound_order_no}:
             raise RuntimeError(f"{description}明确返回其他订单或冲突订单号，停止")
         if not returned:
+            if getattr(self, "require_returned_order_no", False) is True:
+                raise RuntimeError("旧单恢复要求服务端明确返回同一订单号，缺失时只读阻断")
             logger.info("【司机接口】%s未回传订单号，使用本次绑定查询，不比对司机身份", description)
         return order
 

@@ -107,7 +107,7 @@ def notification_marker(scheduled_at=None):
 
 
 def notify_schedule_failure(reason_code, scheduled_at=None):
-    """缺少本次批次通知时发送启动失败摘要，不重发已有通知。"""
+    """缺少本次批次记录时保存启动失败摘要；定时任务不发送群消息。"""
     marker = notification_marker(scheduled_at)
     if marker.exists():
         return
@@ -123,7 +123,7 @@ def notify_schedule_failure(reason_code, scheduled_at=None):
         path = marker.with_name("batch_result.json")
         path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
         os.environ["HK_IOS_SCHEDULE_NOTIFICATION_MARKER"] = str(marker)
-        os.environ["HK_IOS_DINGTALK_ENABLED"] = (previous["HK_IOS_DINGTALK_ENABLED"] or "1") if _dingtalk_enabled() else "0"
+        os.environ["HK_IOS_DINGTALK_ENABLED"] = "0"
         notify_batch(path)
     except (Exception, KeyboardInterrupt) as exc:
         log(f"启动失败通知未确认（{type(exc).__name__}），不影响任务退出码，不自动重发")
@@ -137,7 +137,8 @@ def notify_schedule_failure(reason_code, scheduled_at=None):
 
 def execute_batch(notification_marker=None):
     environment = os.environ.copy()
-    environment["HK_IOS_DINGTALK_ENABLED"] = (environment.get("HK_IOS_DINGTALK_ENABLED") or "1") if _dingtalk_enabled() else "0"
+    environment["HK_IOS_DINGTALK_ENABLED"] = "0"
+    environment.pop("HK_IOS_DINGTALK_SOURCE", None)
     if notification_marker is None:
         notification_marker = REPORT_DIR / "scheduled" / datetime.now().strftime("%Y%m%d") / "notification.json"
     environment["HK_IOS_SCHEDULE_NOTIFICATION_MARKER"] = str(notification_marker)

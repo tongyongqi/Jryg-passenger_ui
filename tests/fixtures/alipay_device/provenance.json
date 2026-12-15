@@ -1,0 +1,18 @@
+{
+  "source": "report/diagnostics/authorized_postpaid_20261215_184234/wallet_current.xml",
+  "sha256": "a19d817aa42e542505efdc376e456efddf505c1cf9ea986ac418188170dc7d87",
+  "redactions": [
+    "order identifier",
+    "merchant identifier",
+    "process ID",
+    "Safari UUIDs"
+  ],
+  "preserved": [
+    "XML hierarchy",
+    "visibility/enabled flags",
+    "node types",
+    "geometry",
+    "HKD amounts"
+  ],
+  "note": "Actual WDA capture after native confirmation and dismissing known Safari URL alerts; Pay Now not yet tapped."
+}

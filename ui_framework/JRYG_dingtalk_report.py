@@ -1,6 +1,7 @@
 """香港iOS批次结束后的脱敏钉钉摘要；通知失败不改变订单测试结果。"""
 
 import base64
+from datetime import datetime
 import hashlib
 import hmac
 import json
@@ -17,13 +18,16 @@ import requests
 
 KEYCHAIN_SERVICE = "jryg-hk-ios:dingtalk"
 CASE_LABELS = {
-    "JRYG_test_ios_charter_alipay_order.py": "包车＋Alipay HK",
-    "JRYG_test_ios_charter_bankcard_order.py": "包车＋银行卡",
-    "JRYG_test_ios_meter_cash_order.py": "打表＋现金",
-    "JRYG_test_ios_meter_epayment_bankcard_order.py": "打表＋电子支付后付银行卡",
-    "JRYG_test_ios_meter_epayment_alipay_order.py": "打表＋电子支付后付Alipay HK",
+    "JRYG_test_ios_charter_alipay_order.py": "包車的士｜Alipay HK",
+    "JRYG_test_ios_charter_bankcard_order.py": "包車的士｜信用卡/扣帳卡",
+    "JRYG_test_ios_meter_cash_order.py": "打錶的士｜現金",
+    "JRYG_test_ios_meter_epayment_bankcard_order.py": "打錶的士｜電子支付-信用卡/扣帳卡",
+    "JRYG_test_ios_meter_epayment_alipay_order.py": "打錶的士｜電子支付-Alipay HK",
+    "JRYG_test_ios_online_alipay_order.py": "網約車經濟型｜Alipay HK",
+    "JRYG_test_ios_online_bankcard_order.py": "網約車經濟型｜信用卡/扣帳卡",
 }
 STATUS_LABELS = {"passed": "通过", "failed": "失败", "interrupted": "中断", "not_run": "未运行"}
+STATUS_ICONS = {"passed": "PASS", "failed": "FAIL", "interrupted": "STOP", "not_run": "--"}
 
 
 def robot_credentials():
@@ -55,6 +59,36 @@ def robot_credentials():
     return webhook, secret
 
 
+def _failure_reason(row):
+    """提取失败场景的可读原因，失败或中断时返回文本。"""
+    if row.get("status") not in ("failed", "interrupted"):
+        return ""
+    reason = row.get("reason")
+    if not isinstance(reason, str) or not reason.strip():
+        reason = ""
+    standard = _reason_text(row.get("reason_code"))
+    if standard and standard not in reason:
+        reason = "；".join(part for part in (reason, standard) if part)
+    if not reason:
+        reason = "用例执行失败，未记录具体原因"
+    note = row.get("retry_note")
+    if isinstance(note, str) and note.strip() and note.strip() not in reason:
+        reason = "；".join((reason, note.strip()))
+    return reason
+
+
+def _reason_text(reason_code):
+    """从运行器的失败原因表取文案，避免两处维护不一致。"""
+    if not isinstance(reason_code, str) or not reason_code:
+        return ""
+    try:
+        from runners.JRYG_run_main_ios import FAILURE_REASONS
+    except Exception:
+        return ""
+    text = FAILURE_REASONS.get(reason_code)
+    return text if isinstance(text, str) else ""
+
+
 def report_payload(summary_file):
     """构建钉钉消息 payload，脱敏敏感字段。"""
     path = Path(summary_file)
@@ -63,34 +97,43 @@ def report_payload(summary_file):
     counts = {status: sum(row.get("status") == status for row in rows) for status in STATUS_LABELS}
     if any(row.get("status") not in STATUS_LABELS for row in rows):
         raise ValueError("批次包含未结束状态，不能发送最终报告")
-    title = "香港iOS UI自动化报告：%s通过、%s失败、%s未运行、%s中断" % (
-        counts["passed"], counts["failed"], counts["not_run"], counts["interrupted"],
-    )
+    total = len(rows)
     exit_code = int(summary["exit_code"])
-    overall = "已中断" if exit_code >= 128 else "全部通过" if exit_code == 0 else "失败或未完成"
-    batch_name = path.parent.name
-    batch_label = batch_name if re.fullmatch(r"[0-9]{8}_[0-9]{6}_[0-9]{6}", batch_name) else "本次执行"
-    lines = ["### 香港iOS UI自动化报告", "", "- 批次：" + batch_label,
-             "- 批次结果：" + overall,
-             "- 总计：%s个场景" % len(rows),
-             "- 通过：%s｜失败：%s｜未运行：%s｜中断：%s" % (
-                 counts["passed"], counts["failed"], counts["not_run"], counts["interrupted"]),
-             "", "#### 场景结果"]
+    overall = "pass" if exit_code == 0 else "FAIL"
+    status_text = "全部通过" if exit_code == 0 else "存在失败"
+    title = "香港乘客端iOS自动化（%s场景）%s" % (total, status_text)
+    lines = ["### 香港乘客端iOS自动化（%s场景） %s" % (total, status_text),
+             "",
+             "> **总览**：%s | 通过 %s/%s | 失败 %s | 未运行 %s" % (
+                 overall, counts["passed"], total,
+                 counts["failed"] + counts["interrupted"], counts["not_run"]),
+             "",
+             "| # | 场景 | 状态 | 订单号 | 开始 | 完成 | 失败原因 |",
+             "|:---:|:---|:---:|:---:|:---:|:---:|:---|"]
     for index, row in enumerate(rows, 1):
-        label = CASE_LABELS.get(row.get("case"), "场景%s" % index)
-        lines.append("- %s：%s" % (label, STATUS_LABELS[row["status"]]))
+        label = CASE_LABELS.get(row.get("case"), Path(str(row.get("case", ""))).stem or "场景%s" % index)
+        icon = STATUS_ICONS.get(row.get("status"), row.get("status", ""))
+        order_no = row.get("order_no") or "-"
+        started = row.get("started_at") or "-"
+        finished = row.get("finished_at") or "-"
+        reason = _failure_reason(row).replace("|", "｜") or "-"
+        lines.append("| %s | %s | %s | %s | %s | %s | %s |" % (
+            row.get("sequence", index), label, icon, order_no, started, finished, reason))
+    lines.append("")
+    lines.append("> 时间：%s" % datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
     if summary.get("startup_failure") is True:
         reasons = {"entry_missing": "项目解释器或测试入口缺失", "session_unavailable": "用户会话或供电不满足启动条件",
                    "runner_failed": "批次未生成最终通知，可能启动失败或异常退出",
                    "window_missed": "触发或准备完成时已超过启动窗口，未执行订单或付款"}
         reason = reasons.get(summary.get("reason_code"), "定时入口异常，未能生成最终批次结果")
         prefix = "定时任务已跳过：" if summary.get("reason_code") == "window_missed" else "定时任务启动失败："
-        lines.extend(["", prefix + reason,
-                      "本次没有可确认的最终批次结果，未自动补跑或重新付款；请查看运行电脑logs/scheduled。"])
-    elif exit_code != 0 or counts["failed"] or counts["interrupted"]:
-        lines.extend(["", "未运行的场景不计为失败。支付状态请核对原报告和当前交易，勿直接重付。"])
-    lines.extend(["", "消息为本次执行摘要；已生成的完整HTML保存在运行电脑的report/batches目录。",
-                  "本地文件尚未托管，未附加HTML/ZIP；账号、卡号、验证码及原始异常不发送到群内。"])
+        lines.extend(["", "> " + prefix + reason,
+                      "> 本次没有可确认的最终批次结果，未自动补跑或重新付款；请查看运行电脑logs/scheduled。"])
+    elif counts["failed"] or counts["interrupted"]:
+        lines.append("")
+        lines.append("> 未运行的场景不计为失败。支付状态请核对原报告和当前交易，勿直接重付。")
+    lines.append("")
+    lines.append("> 完整HTML报告保存在运行电脑的report/batches目录；账号、卡号、验证码及原始异常不发送到群内。")
     return {"msgtype": "markdown", "markdown": {"title": title, "text": "\n".join(lines)},
             "at": {"isAtAll": False}}
 
@@ -152,8 +195,20 @@ def batch_reportable(summary_file):
     return _notification_skip_reason(summary_file) is None
 
 
+def notification_enabled():
+    """仅指定手动入口授权发送；缺失来源、调试禁用及定时执行一律静默。"""
+    return (
+        os.environ.get("HK_IOS_DINGTALK_SOURCE") == "JRYG_run_six_scenarios_ios.py"
+        and os.environ.get("HK_IOS_DINGTALK_ENABLED", "0").strip().lower() in ("1", "true", "yes", "on")
+        and not os.environ.get("HK_IOS_SCHEDULE_NOTIFICATION_MARKER")
+        and not os.environ.get("HK_IOS_SCHEDULE_SCOPE")
+    )
+
+
 def send_report(summary_file):
-    """成功、失败及中断的最终摘要签名发送一次，不自动重发。"""
+    """已授权手动批次的最终摘要签名发送一次，不自动重发。"""
+    if not notification_enabled():
+        return {"status": "disabled"}
     reason = _notification_skip_reason(summary_file)
     if reason:
         return {"status": "skipped", "reason": reason}
@@ -176,7 +231,7 @@ def send_report(summary_file):
 
 
 def notify_batch(summary_file):
-    """正式五例通知一次；手动使用批次结果文件去重，定时父子共用标记。"""
+    """仅手动完整七例通知一次；静默运行只保存本地状态及去重标记。"""
     result_path = Path(summary_file).with_name("dingtalk_result.json")
     marker_value = os.environ.get("HK_IOS_SCHEDULE_NOTIFICATION_MARKER", "").strip()
     marker = Path(marker_value) if marker_value else result_path
@@ -190,7 +245,7 @@ def notify_batch(summary_file):
         print("[钉钉报告] 无法保存通知去重标记，停止发送，不影响订单结果。", flush=True)
         return {"status": "unconfirmed", "error_type": "OSError"}
     result = {"status": "unconfirmed", "error_type": "InterruptedBeforeSend"}
-    if os.environ.get("HK_IOS_DINGTALK_ENABLED", "1").strip().lower() in ("0", "false", "no", "off"):
+    if not notification_enabled():
         result = {"status": "disabled"}
     else:
         try:
@@ -205,7 +260,7 @@ def notify_batch(summary_file):
     elif result["status"] == "disabled":
         print("[钉钉报告] 已关闭本次通知。", flush=True)
     elif result.get("reason") == "not_full_suite":
-        print("[钉钉报告] 非完整五例，本次不发送群消息。", flush=True)
+        print("[钉钉报告] 非完整七例，本次不发送群消息。", flush=True)
     elif result["status"] == "skipped":
         print("[钉钉报告] 摘要未结束或格式不正确，不发送群消息。", flush=True)
     else:

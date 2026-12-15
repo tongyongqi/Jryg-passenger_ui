@@ -95,6 +95,16 @@ CHARTER_CAR_XPATH_CONTAINS = (
 CHARTER_CAR_POCO_REGEX = ".*包車價.*|.*包车价.*"
 CHARTER_CAR_FALLBACK_COORD = (0.25, 0.72)
 
+# 網約車經濟型
+ONLINE_CAR_LABEL = "經濟型"
+ONLINE_CAR_XPATH_EXACT = '//*[(@label="經濟型" or @value="經濟型" or @name="經濟型" or @label="经济型" or @value="经济型")]'
+ONLINE_CAR_XPATH_CONTAINS = (
+    '//*[contains(@label, "經濟型") or contains(@value, "經濟型") '
+    'or contains(@label, "经济型") or contains(@value, "经济型")]'
+)
+ONLINE_CAR_POCO_REGEX = ".*經濟型.*|.*经济型.*"
+ONLINE_CAR_FALLBACK_COORD = (0.5, 0.72)
+
 # 打錶的士
 METER_CAR_LABEL = "打錶的士"
 METER_CAR_XPATH_EXACT = '//*[(@label="打錶的士" or @value="打錶的士" or @name="打錶的士")]'

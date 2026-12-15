@@ -19,8 +19,9 @@ def summary_file(tmp_path):
     directory.mkdir()
     path = directory / "batch_result.json"
     rows = [{"case": name, "status": status, "order_no": "private-order-number",
-             "reason": "secret-code private-webhook", "report": "/private/account/report.html"}
-            for name, status in zip(report.CASE_LABELS, ["passed", "failed", "not_run", "not_run", "not_run", "not_run"])]
+             "reason": "下单失败", "report": "/private/account/report.html"}
+            for name, status in zip(report.CASE_LABELS,
+                                    ["passed", "failed"] + ["not_run"] * (len(report.CASE_LABELS) - 2))]
     path.write_text(json.dumps({"exit_code": 1, "cases": rows}), encoding="utf-8")
     return path
 
@@ -36,23 +37,117 @@ def successful_summary_file(summary_file):
 @pytest.fixture(autouse=True)
 def offline(tmp_path, monkeypatch):
     for key in ("HK_IOS_DINGTALK_WEBHOOK", "HK_IOS_DINGTALK_SECRET", "HK_IOS_DINGTALK_ENABLED",
-                "HK_IOS_SCHEDULE_NOTIFICATION_MARKER"):
+                "HK_IOS_DINGTALK_SOURCE", "HK_IOS_SCHEDULE_NOTIFICATION_MARKER", "HK_IOS_SCHEDULE_SCOPE"):
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setenv("HK_IOS_SCHEDULE_NOTIFICATION_MARKER", str(tmp_path / "notification.json"))
     monkeypatch.setattr(report.subprocess, "run", Mock(side_effect=AssertionError("禁止访问真实钥匙串")))
     monkeypatch.setattr(report.requests, "Session", Mock(side_effect=AssertionError("禁止发送真实群消息")))
+
+
+@pytest.fixture
+def manual_notification(monkeypatch):
+    monkeypatch.setenv("HK_IOS_DINGTALK_SOURCE", "JRYG_run_six_scenarios_ios.py")
+    monkeypatch.setenv("HK_IOS_DINGTALK_ENABLED", "1")
+
+
+@pytest.mark.parametrize("source,enabled,scheduled", [
+    (None, None, False), (None, "1", False), ("other.py", "1", False),
+    ("JRYG_run_six_scenarios_ios.py", "0", False),
+    ("JRYG_run_six_scenarios_ios.py", " OFF ", False),
+    ("JRYG_run_six_scenarios_ios.py", "", False),
+    ("JRYG_run_six_scenarios_ios.py", "invalid", False),
+    ("JRYG_run_six_scenarios_ios.py", "1", True),
+])
+@pytest.mark.parametrize("outcome,exit_code", [("passed", 0), ("failed", 1), ("interrupted", 130)])
+def test_unapproved_or_debug_full_batch_never_loads_credentials_or_sends(
+        successful_summary_file, monkeypatch, source, enabled, scheduled, outcome, exit_code):
+    path = successful_summary_file
+    summary = json.loads(path.read_text())
+    summary["exit_code"] = exit_code
+    summary["cases"][0].update(status=outcome, exit_code=exit_code)
+    path.write_text(json.dumps(summary))
+    if source is not None:
+        monkeypatch.setenv("HK_IOS_DINGTALK_SOURCE", source)
+    if enabled is not None:
+        monkeypatch.setenv("HK_IOS_DINGTALK_ENABLED", enabled)
+    if scheduled:
+        monkeypatch.setenv("HK_IOS_SCHEDULE_NOTIFICATION_MARKER", str(path.with_name("notification.json")))
+    credentials = Mock(side_effect=AssertionError("静默时禁止读取凭据"))
+    monkeypatch.setattr(report, "robot_credentials", credentials)
+    assert report.send_report(path) == {"status": "disabled"}
+    sender = Mock(side_effect=AssertionError("静默时禁止调用发送函数"))
+    monkeypatch.setattr(report, "send_report", sender)
+    assert report.notify_batch(path) == {"status": "disabled"}
+    assert report.notify_batch(path) == {"status": "skipped", "reason": "already_processed"}
+    sender.assert_not_called()
+    credentials.assert_not_called()
+    report.requests.Session.assert_not_called()
+    report.subprocess.run.assert_not_called()
+    assert json.loads(path.with_name("dingtalk_result.json").read_text()) == {"status": "disabled"}
+
+
+def test_generic_runner_full_batch_stays_silent_even_if_enabled(tmp_path, monkeypatch):
+    monkeypatch.setenv("HK_IOS_DINGTALK_ENABLED", "1")
+    monkeypatch.setitem(runner.SETTINGS, "dingtalk", {"enabled": True})
+    sender = Mock(side_effect=AssertionError("普通执行器不得发群"))
+    monkeypatch.setattr(report, "send_report", sender)
+    assert runner.run_batch(list(report.CASE_LABELS), [], run_case=lambda *_args: 1, report_dir=tmp_path) == 1
+    sender.assert_not_called()
+    saved = next(tmp_path.glob("batches/*/dingtalk_result.json"))
+    assert json.loads(saved.read_text()) == {"status": "disabled"}
+    report.requests.Session.assert_not_called()
+    report.subprocess.run.assert_not_called()
 
 
 def test_payload_uses_current_summary_without_sensitive_fields(summary_file):
     # 钉钉payload用当前摘要不含敏感字段
     payload = report.report_payload(summary_file)
     text = json.dumps(payload, ensure_ascii=False)
-    assert f"1通过、1失败、{len(report.CASE_LABELS) - 2}未运行、0中断" in text
-    assert "20261104_192305_986867" in text
-    for secret in ("private-order-number", "secret-code", "private-webhook", "/private", "file://"):
+    assert f"通过 1/{len(report.CASE_LABELS)}" in text
+    assert f"失败 1 | 未运行 {len(report.CASE_LABELS) - 2}" in text
+    for secret in ("secret-code", "private-webhook", "/private", "file://"):
         assert secret not in text
     assert payload["at"] == {"isAtAll": False}
     assert "勿直接重付" in text
+
+
+def test_payload_uses_table_layout_matching_android(successful_summary_file):
+    # 表格布局与安卓端一致：总览、场景表格和时间行
+    payload = report.report_payload(successful_summary_file)
+    text = payload["markdown"]["text"]
+    assert payload["markdown"]["title"] == f"香港乘客端iOS自动化（{len(report.CASE_LABELS)}场景）全部通过"
+    assert f"> **总览**：pass | 通过 {len(report.CASE_LABELS)}/{len(report.CASE_LABELS)} | 失败 0 | 未运行 0" in text
+    assert "| # | 场景 | 状态 | 订单号 | 开始 | 完成 | 失败原因 |" in text
+    assert "| 1 | 包車的士｜Alipay HK | PASS |" in text
+    assert "> 时间：" in text
+
+
+def test_payload_shows_failure_reason_for_failed_case(summary_file):
+    # 失败场景在表格中给出失败原因
+    rows = json.loads(summary_file.read_text(encoding="utf-8"))["cases"]
+    rows[1].update(reason_code="driver_login_transport", reason="司机登录请求传输失败",
+                   retry_note="未证明为下单前安全失败，不整例重试")
+    summary_file.write_text(json.dumps({"exit_code": 1, "cases": rows}), encoding="utf-8")
+    text = report.report_payload(summary_file)["markdown"]["text"]
+    assert "| 2 | 包車的士｜信用卡/扣帳卡 | FAIL |" in text
+    assert "司机登录请求传输失败" in text
+    assert "不整例重试" in text
+
+
+def test_payload_uses_reason_code_text_when_reason_missing(summary_file):
+    # 没有reason时用reason_code对应文案
+    rows = json.loads(summary_file.read_text(encoding="utf-8"))["cases"]
+    rows[1].update(reason_code="payment_result_unknown", reason="")
+    summary_file.write_text(json.dumps({"exit_code": 1, "cases": rows}), encoding="utf-8")
+    text = report.report_payload(summary_file)["markdown"]["text"]
+    assert "支付结果未确认" in text
+
+
+def test_payload_marks_passed_case_without_failure_reason(successful_summary_file):
+    # 通过场景不显示失败原因
+    text = report.report_payload(successful_summary_file)["markdown"]["text"]
+    body_lines = [line for line in text.splitlines() if line.startswith("| ") and "PASS" in line]
+    assert len(body_lines) == len(report.CASE_LABELS)
+    assert all(line.endswith("| - |") for line in body_lines)
 
 
 def test_running_summary_not_reported_as_finished(summary_file):
@@ -104,7 +199,7 @@ def test_partial_environment_does_not_use_other_secret(monkeypatch):
 
 @pytest.mark.parametrize("http,code,status", [(200, 0, "sent"), (200, 310000, "rejected"), (503, 0, "unconfirmed")])
 @pytest.mark.parametrize("outcome,exit_code", [("passed", 0), ("failed", 1), ("interrupted", 143)])
-def test_signed_post_once_no_redirect_or_retry(successful_summary_file, monkeypatch, http, code, status, outcome, exit_code):
+def test_signed_post_once_no_redirect_or_retry(successful_summary_file, manual_notification, monkeypatch, http, code, status, outcome, exit_code):
     summary_file = successful_summary_file
     if exit_code:
         value = json.loads(summary_file.read_text())
@@ -133,7 +228,7 @@ def test_signed_post_once_no_redirect_or_retry(successful_summary_file, monkeypa
 
 
 @pytest.mark.parametrize("error", [requests.ReadTimeout("private-access-token"), ValueError("private-access-token"), KeyboardInterrupt()])
-def test_notification_failure_redacted_and_never_retried(successful_summary_file, monkeypatch, capsys, error):
+def test_notification_failure_redacted_and_never_retried(successful_summary_file, manual_notification, monkeypatch, capsys, error):
     summary_file = successful_summary_file
     sender = Mock(side_effect=error)
     monkeypatch.setattr(report, "send_report", sender)
@@ -154,7 +249,7 @@ def test_disabled_does_not_read_secret_or_send(summary_file, monkeypatch):
 @pytest.mark.parametrize("fault", ["failed", "interrupted", "not_run", "running", "nonzero_exit",
                                   "boolean_exit", "row_exit", "missing_order", "duplicate_order",
                                   "row_failures", "empty_cases", "malformed", "missing_file"])
-def test_unsuccessful_summary_never_loads_secret_or_posts(successful_summary_file, monkeypatch, capsys, fault):
+def test_unsuccessful_summary_never_loads_secret_or_posts(successful_summary_file, manual_notification, monkeypatch, capsys, fault):
     path = successful_summary_file
     summary = json.loads(path.read_text())
     if fault in ("failed", "interrupted", "not_run", "running"):
@@ -192,19 +287,21 @@ def test_unsuccessful_summary_never_loads_secret_or_posts(successful_summary_fil
     assert "不发送群消息" in capsys.readouterr().out
 
 
-def test_successful_batch_notifies_once_and_redacts_message(successful_summary_file, monkeypatch):
+def test_successful_batch_notifies_once_and_redacts_message(successful_summary_file, manual_notification, monkeypatch):
     sender = Mock(return_value={"status": "sent", "errcode": 0})
     monkeypatch.setattr(report, "send_report", sender)
     assert report.notify_batch(successful_summary_file)["status"] == "sent"
     sender.assert_called_once_with(successful_summary_file)
     text = json.dumps(report.report_payload(successful_summary_file), ensure_ascii=False)
     assert "全部通过" in text
-    assert "private-order" not in text
+    # 订单号用于群内核对订单，需展示；账号、路径等敏感信息仍不外发
+    assert "private-order-0" in text
+    for secret in ("private-webhook", "secret-code", "/private/account/report.html", "file://"):
+        assert secret not in text
 
 
 @pytest.mark.parametrize("outcome,expected", [("success", 0), ("failed", 1), ("setup_failed", 2), ("interrupted", 130)])
-def test_manual_parent_batch_sends_once_after_final_report(tmp_path, monkeypatch, outcome, expected):
-    monkeypatch.delenv("HK_IOS_SCHEDULE_NOTIFICATION_MARKER")
+def test_manual_parent_batch_sends_once_after_final_report(tmp_path, manual_notification, monkeypatch, outcome, expected):
     monkeypatch.setitem(runner.SETTINGS, "dingtalk", {"enabled": True})
     monkeypatch.setenv("HK_DRIVER_UI_STOP_AFTER", "submitted")
     monkeypatch.setattr(runner.time, "sleep", lambda _seconds: None)
@@ -277,6 +374,7 @@ def test_parent_batch_explicitly_disabled_never_sends(tmp_path, monkeypatch):
                                                        (True, "0", "disabled"), (True, "off", "disabled"),
                                                        (False, "1", "disabled")])
 def test_successful_parent_batch_respects_switch_and_restores_environment(tmp_path, monkeypatch, enabled, override, expected):
+    monkeypatch.setenv("HK_IOS_DINGTALK_SOURCE", "JRYG_run_six_scenarios_ios.py")
     monkeypatch.setenv("HK_DRIVER_UI_STOP_AFTER", "submitted")
     monkeypatch.setitem(runner.SETTINGS, "dingtalk", {"enabled": enabled})
     if override is not None:
@@ -309,10 +407,14 @@ def test_interruption_between_cases_reported_as_interrupted(summary_file):
     # 用例间中断报告为中断
     summary = json.loads(summary_file.read_text())
     summary["exit_code"] = 130
-    summary["cases"][1]["status"] = "not_run"
+    summary["cases"][1]["status"] = "interrupted"
+    summary["cases"][1]["reason_code"] = "interrupted"
     summary_file.write_text(json.dumps(summary), encoding="utf-8")
-    text = report.report_payload(summary_file)["markdown"]["text"]
-    assert "批次结果：已中断" in text
+    payload = report.report_payload(summary_file)
+    text = payload["markdown"]["text"]
+    assert payload["markdown"]["title"] == f"香港乘客端iOS自动化（{len(report.CASE_LABELS)}场景）存在失败"
+    assert "| 2 | 包車的士｜信用卡/扣帳卡 | STOP |" in text
+    assert "用户或系统中断" in text
     assert "勿直接重付" in text
 
 
@@ -339,8 +441,10 @@ def test_default_batch_order_is_charter_online_then_cash(monkeypatch):
         "JRYG_test_ios_meter_epayment_alipay_order.py",
         "JRYG_test_ios_meter_epayment_bankcard_order.py",
         "JRYG_test_ios_meter_cash_order.py",
+        "JRYG_test_ios_online_alipay_order.py",
+        "JRYG_test_ios_online_bankcard_order.py",
     ]
-    assert len(cases) == len(set(cases)) == 5
+    assert len(cases) == len(set(cases)) == 7
     runner.run_batch.assert_not_called()
 
 
