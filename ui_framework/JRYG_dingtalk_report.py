@@ -196,17 +196,18 @@ def batch_reportable(summary_file):
 
 
 def notification_enabled():
-    """仅指定手动入口授权发送；缺失来源、调试禁用及定时执行一律静默。"""
-    return (
-        os.environ.get("HK_IOS_DINGTALK_SOURCE") == "JRYG_run_six_scenarios_ios.py"
-        and os.environ.get("HK_IOS_DINGTALK_ENABLED", "0").strip().lower() in ("1", "true", "yes", "on")
-        and not os.environ.get("HK_IOS_SCHEDULE_NOTIFICATION_MARKER")
-        and not os.environ.get("HK_IOS_SCHEDULE_SCOPE")
-    )
+    """指定手动入口或带去重标记的调度入口可通知；调试及未知来源静默。"""
+    source = os.environ.get("HK_IOS_DINGTALK_SOURCE")
+    marker = os.environ.get("HK_IOS_SCHEDULE_NOTIFICATION_MARKER", "").strip()
+    authorized = ((source == "JRYG_run_six_scenarios_ios.py" and not marker)
+                  or (source == "JRYG_run_scheduled_ios.py" and bool(marker)))
+    return (authorized
+            and os.environ.get("HK_IOS_DINGTALK_ENABLED", "0").strip().lower() in ("1", "true", "yes", "on")
+            and not os.environ.get("HK_IOS_SCHEDULE_SCOPE"))
 
 
 def send_report(summary_file):
-    """已授权手动批次的最终摘要签名发送一次，不自动重发。"""
+    """已授权手动或定时批次的最终摘要签名发送一次，不自动重发。"""
     if not notification_enabled():
         return {"status": "disabled"}
     reason = _notification_skip_reason(summary_file)
@@ -231,7 +232,7 @@ def send_report(summary_file):
 
 
 def notify_batch(summary_file):
-    """仅手动完整七例通知一次；静默运行只保存本地状态及去重标记。"""
+    """已授权的完整七例通知一次；定时父子进程共用标记防止重复发送。"""
     result_path = Path(summary_file).with_name("dingtalk_result.json")
     marker_value = os.environ.get("HK_IOS_SCHEDULE_NOTIFICATION_MARKER", "").strip()
     marker = Path(marker_value) if marker_value else result_path

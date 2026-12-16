@@ -5,8 +5,23 @@ from types import SimpleNamespace
 from unittest.mock import Mock, PropertyMock
 import xml.etree.ElementTree as ET
 import json
+import sys
 
 import pytest
+
+# 支持 IDE 的“运行 Python 文件”；先交给 pytest，再由其导入业务模块和执行 fixture。
+# 显式限定本文件，避免 pytest.ini 默认收集 cases 下的真机订单用例。
+if __name__ == "__main__":
+    test_file = Path(__file__).resolve()
+    project_root = test_file.parent.parent
+    sys.path.insert(0, str(project_root))
+    raise SystemExit(pytest.main([
+        "-c", str(project_root / "pytest.ini"),
+        "--confcutdir", str(test_file.parent),
+        "-o", "python_files=test_*.py",
+        str(test_file), "-q",
+    ] + sys.argv[1:]))
+
 import requests
 
 from ui_framework import JRYG_ios_payment as payment
@@ -910,6 +925,420 @@ def test_focus_flow_never_submits_when_keyboard_close_or_amount_unconfirmed(focu
     pay.tap.assert_not_called()
     assert getattr(ui, "_bank_submit_attempted", False) is False
     ui.client.click.assert_not_called()
+
+
+@pytest.fixture
+def batch_hidden_webviews_case():
+    # 批次 20261216_151545_626040 第7例，金额/文本已脱敏；包含同窗隐藏空壳。
+    directory = Path(__file__).parent / "fixtures" / "bank_batch_hidden_webviews"
+    return (ET.parse(directory / "root.xml").getroot(),
+            ET.parse(directory / "anchor.xml").getroot())
+
+
+@pytest.mark.parametrize("role", range(4))
+def test_batch_hidden_webviews_do_not_break_unchanged_payment_form(batch_hidden_webviews_case, role):
+    root, anchor = batch_hidden_webviews_case
+    assert len(list(root.iter("XCUIElementTypeWebView"))) == 6
+    assert payment.bank_form_diagnostic(ET.tostring(root, encoding="unicode"))["state"] == "ready"
+    fields = list(root.iter("XCUIElementTypeTextField"))
+    assert payment.anchored_bank_field(root, payment.BANK_CARD_FIELD_LABELS[role], anchor) is fields[role]
+    # 自身校验也必须通过，不能将不相干隐藏空壳当作可操作表单。
+    assert payment.anchored_bank_field(root, payment.BANK_CARD_FIELD_LABELS[role], root) is fields[role]
+    parents = {child: parent for parent in root.iter() for child in parent}
+    hidden = list(root.iter("XCUIElementTypeWebView"))[:3]
+    assert all(not payment.payment_node_available(web, parents) for web in hidden)
+
+
+@pytest.mark.parametrize("keep_hidden", [False, True])
+def test_batch_hidden_webviews_full_flow_keeps_single_actions(focused_bank_ui, batch_hidden_webviews_case, keep_hidden):
+    ui, root, fields, pay, done = focused_bank_ui
+    snapshot, _ = batch_hidden_webviews_case
+    if keep_hidden:
+        root.insert(0, ET.fromstring(ET.tostring(next(snapshot.iter("XCUIElementTypeWebView")))))
+
+    def selector(**kwargs):
+        controls = {payment.payment_node_xpath(root, xml): live
+                    for xml, live in zip(root.iter("XCUIElementTypeTextField"), fields)}
+        xml_pay = next(n for n in root.iter("XCUIElementTypeButton") if payment.bank_button_amount(n) is not None)
+        controls[payment.payment_node_xpath(root, xml_pay)] = pay
+        xml_done = next((n for n in root.iter("XCUIElementTypeButton") if n.get("label") == "完成"), None)
+        if xml_done is not None:
+            controls[payment.payment_node_xpath(root, xml_done)] = done
+        return Mock(find_elements=Mock(return_value=[controls[kwargs["xpath"]]]))
+
+    ui.client.side_effect = selector
+    assert ui._ios_fill_bank_card_form("offline") is True
+    for field in fields:
+        field.tap.assert_called_once(); field.clear_text.assert_called_once(); field.set_text.assert_called_once()
+    done.tap.assert_called_once(); pay.tap.assert_called_once()
+    ui._ios_handle_otp_page.assert_called_once()
+    with pytest.raises(RuntimeError, match="已尝试"):
+        ui._ios_fill_bank_card_form("offline")
+    ui.client.click.assert_not_called(); ui.client.send_keys.assert_not_called()
+
+
+@pytest.mark.parametrize("changed_in_both", [False, True])
+@pytest.mark.parametrize("fault", ["visible", "disabled", "bounds", "descendant_visible", "descendant_bounds",
+                                   "label", "name", "value", "placeholderValue", "text", "tail",
+                                   "Button", "TextField", "Link", "StaticText"])
+def test_batch_hidden_webviews_reject_nonempty_or_changed_shell(batch_hidden_webviews_case, changed_in_both, fault):
+    root, anchor = batch_hidden_webviews_case
+    for tree in ((root, anchor) if changed_in_both else (root,)):
+        shell = next(tree.iter("XCUIElementTypeWebView"))
+        if fault == "visible":
+            shell.set("visible", "true")
+        elif fault == "disabled":
+            shell.set("enabled", "false")
+        elif fault == "bounds":
+            shell.set("width", "100")
+        elif fault == "descendant_visible":
+            list(shell)[0].set("visible", "true")
+        elif fault == "descendant_bounds":
+            list(shell)[0].set("height", "20")
+        elif fault in ("label", "name", "value", "placeholderValue"):
+            list(shell)[0].set(fault, "offline-not-empty")
+        elif fault in ("text", "tail"):
+            setattr(list(shell)[0], fault, "offline-not-empty")
+        else:
+            node(shell, fault, "").set("visible", "false")
+    with pytest.raises(payment.BankFieldVerificationError):
+        payment.anchored_bank_field(root, payment.BANK_CARD_FIELD_LABELS[0], anchor)
+
+
+@pytest.mark.parametrize("fault", ["missing_shell", "extra_shell", "changed_shell_structure", "active_hidden",
+                                   "active_disabled", "active_bounds", "amount", "duplicate_role", "number_disabled",
+                                   "window_changed", "dialog"])
+def test_batch_hidden_webviews_do_not_relax_active_form(batch_hidden_webviews_case, fault):
+    root, anchor = batch_hidden_webviews_case
+    parents = {child: parent for parent in root.iter() for child in parent}
+    shell = next(root.iter("XCUIElementTypeWebView"))
+    form, _, _ = payment.bank_card_context(root)
+    fields = list(form.iter("XCUIElementTypeTextField"))
+    if fault == "missing_shell":
+        parents[shell].remove(shell)
+    elif fault == "extra_shell":
+        parents[shell].append(ET.fromstring(ET.tostring(shell)))
+    elif fault == "changed_shell_structure":
+        child = next(n for n in shell.iter() if len(n) == 0)
+        parents[child].remove(child)
+    elif fault == "active_hidden":
+        form.set("visible", "false")
+    elif fault == "active_disabled":
+        form.set("enabled", "false")
+    elif fault == "active_bounds":
+        form.set("width", "100")
+    elif fault == "amount":
+        pay = next(n for n in form.iter("XCUIElementTypeButton") if payment.bank_button_amount(n) is not None)
+        for key in ("label", "name", "value"):
+            pay.set(key, "請支付 HK$ 6.00")
+    elif fault == "duplicate_role":
+        for key in ("label", "name", "placeholderValue"):
+            fields[1].set(key, "卡號")
+    elif fault == "number_disabled":
+        fields[0].set("enabled", "false")
+    elif fault == "window_changed":
+        payment.bank_window_scope(root).set("width", "100")
+    else:
+        node(root, "Alert", "offline-alert")
+    with pytest.raises(payment.BankFieldVerificationError):
+        payment.anchored_bank_field(root, payment.BANK_CARD_FIELD_LABELS[0], anchor)
+
+
+def test_batch_hidden_webviews_fixture_text_is_sanitized(batch_hidden_webviews_case):
+    safe = {"", "卡號", "卡号", "Card Number", "月 / 年", "月/年", "MM/YY", "Expiry", "有效期", "CVV 碼",
+            "CVV", "CVV码", "持卡人姓名", "Name", "需付總額", "需付总额", "HK$", "HKD", "付款方式", "銀行卡",
+            "完成", "Done", "5.00", "HK$ 5.00", "請支付 HK$ 5.00"}
+    structural = {"type", "visible", "enabled", "x", "y", "width", "height", "selected", "focused", "bundleId"}
+    text_keys = {"label", "name", "value", "placeholderValue"}
+    for tree in batch_hidden_webviews_case:
+        for item in tree.iter():
+            assert set(item.attrib) <= structural | text_keys
+            assert item.get("bundleId", "com.sunlightmobility.client") == "com.sunlightmobility.client"
+            assert not (item.text or "").strip()
+            for key in text_keys:
+                assert item.get(key, "") in safe
+
+
+@pytest.mark.parametrize("phase", ["first_lookup", "later_lookup", "keyboard_done"])
+def test_bank_lookup_failure_records_safe_reason_without_raw_xml(focused_bank_ui, monkeypatch, tmp_path, caplog, phase):
+    monkeypatch.chdir(tmp_path)
+    ui, root, fields, pay, done = focused_bank_ui
+    reason = "webview_bounds_or_visibility_changed"
+    if phase == "first_lookup":
+        monkeypatch.setattr(payment, "anchored_bank_field", Mock(side_effect=payment.BankFieldVerificationError(reason)))
+    else:
+        target_index = 0 if phase == "later_lookup" else 3
+        original_set = fields[target_index].set_text.side_effect
+        original_lookup = payment.anchored_bank_field
+        state = {"input_done": False}
+
+        def lookup(*args, **kwargs):
+            if state["input_done"]:
+                raise payment.BankFieldVerificationError(reason)
+            return original_lookup(*args, **kwargs)
+
+        if phase == "later_lookup":
+            monkeypatch.setattr(payment, "anchored_bank_field", lookup)
+        else:
+            monkeypatch.setattr(payment, "bank_keyboard_done", Mock(side_effect=RuntimeError("PRIVATE-RESPONSE")))
+
+        def fail_after_input(value):
+            original_set(value)
+            next(root.iter("XCUIElementTypeTextField")).set("value", "PRIVATE-FILLED-CARD")
+            state["input_done"] = True
+
+        fields[target_index].set_text.side_effect = fail_after_input
+    with pytest.raises(RuntimeError) as error:
+        ui._ios_fill_bank_card_form("offline")
+    paths = list(tmp_path.rglob("*_bank_form.json"))
+    assert len(paths) == 1
+    failure = json.loads(paths[0].read_text())["input_failure"]
+    assert failure["reason"] == ("keyboard_done_unconfirmed" if phase == "keyboard_done" else reason)
+    assert failure["operation"] == ("keyboard_done_lookup" if phase == "keyboard_done" else "field_lookup")
+    assert not list(tmp_path.rglob("*.xml"))
+    for sentinel in ("PRIVATE-FILLED-CARD", "PRIVATE-RESPONSE"):
+        assert sentinel not in str(error.value) + caplog.text + paths[0].read_text()
+    count = {"first_lookup": 0, "later_lookup": 1, "keyboard_done": 4}[phase]
+    for index, field in enumerate(fields):
+        assert field.tap.call_count == field.clear_text.call_count == field.set_text.call_count == (index < count)
+    pay.tap.assert_not_called(); done.tap.assert_not_called(); ui._ios_handle_otp_page.assert_not_called()
+    with pytest.raises(RuntimeError, match="已尝试"):
+        ui._ios_fill_bank_card_form("offline")
+
+
+@pytest.fixture
+def recorded_expiry_focus_case():
+    # 2026-12-16 现场：仅保留层级/几何/可用性与白名单文案；金额及输入均为占位值。
+    # root 是失败瞬间，不是“恢复”证据；恢复快照由用例显式模拟。
+    fixtures = Path(__file__).parent / "fixtures" / "bank_expiry_focus"
+    anchor = ET.parse(fixtures / "anchor.xml").getroot()
+    root = ET.parse(fixtures / "root.xml").getroot()
+    ui = iOSBase()
+    ui.client = Mock()
+    live = Mock(id="offline-expiry", displayed=True, enabled=True)
+    ui.client.return_value.find_elements.return_value = [live]
+    ui._ios_get_source_xml = Mock(side_effect=lambda: ET.tostring(root, encoding="unicode"))
+    xpath = payment.payment_node_xpath(anchor, list(anchor.iter("XCUIElementTypeTextField"))[1])
+    return ui, root, anchor, xpath, live
+
+
+def test_recorded_expiry_focus_reproduces_disabled_number(recorded_expiry_focus_case, monkeypatch, tmp_path):
+    # 基线：禁用字段绝不作为可用字段返回，默认严格校验不变。
+    monkeypatch.chdir(tmp_path)
+    ui, root, anchor, xpath, live = recorded_expiry_focus_case
+    fields = list(root.iter("XCUIElementTypeTextField"))
+    assert fields[0].get("enabled") == "false" and fields[1].get("enabled") == "true"
+    assert fields[0].get("value") == "offline-card"
+    with pytest.raises(payment.BankFieldVerificationError, match="^field_unavailable_number$"):
+        ui._ios_wait_bank_field_focus("offline", payment.BANK_CARD_FIELD_LABELS[1], anchor, xpath, live.id)
+    assert ui._bank_focus_state["reads"] == 1
+    ui.client.assert_not_called()
+    # 只模拟恢复 enabled；原始 fixture 不改动。
+    fields[0].set("enabled", "true")
+    assert ui._ios_wait_bank_field_focus("offline", payment.BANK_CARD_FIELD_LABELS[1], anchor, xpath, live.id) is live
+    live.tap.assert_not_called(); live.clear_text.assert_not_called(); live.set_text.assert_not_called()
+
+
+@pytest.mark.parametrize("recovers", [True, False])
+def test_expiry_focus_number_disable_full_flow_is_read_only(focused_bank_ui, recovers, monkeypatch, tmp_path, caplog):
+    monkeypatch.chdir(tmp_path)
+    ui, root, fields, pay, done = focused_bank_ui
+    original_focus = fields[1].tap.side_effect
+    xml_number = next(root.iter("XCUIElementTypeTextField"))
+    state = {"active": False, "reads": 0}
+
+    def expiry_tap():
+        original_focus()
+        fields[0].set_text.assert_called_once()
+        xml_number.set("enabled", "false")
+        xml_number.set("value", "PRIVATE-CARD-SENTINEL")
+        state["active"] = True
+
+    def source():
+        if state["active"]:
+            state["reads"] += 1
+            if recovers and state["reads"] == 3:
+                xml_number.set("enabled", "true")
+                state["active"] = False
+            else:
+                # 等待期连 clear 都不允许；此前卡号只写过一次。
+                fields[1].clear_text.assert_not_called(); fields[1].set_text.assert_not_called()
+                fields[0].tap.assert_called_once(); fields[0].set_text.assert_called_once()
+                done.tap.assert_not_called(); pay.tap.assert_not_called()
+        return ET.tostring(root, encoding="unicode")
+
+    fields[1].tap.side_effect = expiry_tap
+    ui._ios_get_source_xml.side_effect = source
+    if recovers:
+        assert ui._ios_fill_bank_card_form("offline") is True
+        assert state["reads"] == 3
+        for field in fields:
+            field.tap.assert_called_once(); field.clear_text.assert_called_once(); field.set_text.assert_called_once()
+        done.tap.assert_called_once(); pay.tap.assert_called_once()
+    else:
+        with pytest.raises(RuntimeError, match="月/年.*focus_recheck"):
+            ui._ios_fill_bank_card_form("offline")
+        assert state["reads"] == 30  # 15s 有界等待，每 0.5s 只读一次。
+        fields[0].clear_text.assert_called_once(); fields[0].set_text.assert_called_once()
+        fields[1].tap.assert_called_once(); fields[1].clear_text.assert_not_called()
+        for field in fields[1:]:
+            field.set_text.assert_not_called()
+        for field in fields[2:]:
+            field.tap.assert_not_called()
+        done.tap.assert_not_called(); pay.tap.assert_not_called(); ui._ios_handle_otp_page.assert_not_called()
+        diagnostic = json.loads(next((tmp_path / "diagnostics").glob("*_bank_form.json")).read_text())
+        focus = diagnostic["input_failure"]["focus_check"]
+        assert focus["reason"] == "focus_stability_timeout"
+        assert focus["last_pending_reason"] == "field_disabled_pending_number"
+        assert focus["stable_reads"] == 0
+    assert "PRIVATE-CARD-SENTINEL" not in caplog.text
+    for path in tmp_path.rglob("*"):
+        if path.is_file():
+            assert "PRIVATE-CARD-SENTINEL" not in path.read_text()
+    with pytest.raises(RuntimeError, match="已尝试"):
+        ui._ios_fill_bank_card_form("offline")
+    ui.client.click.assert_not_called(); ui.client.send_keys.assert_not_called()
+
+
+@pytest.mark.parametrize("disabled_sequence", [
+    [True, False, False],
+    [True, True, False, True, False, False],
+    [False, True, False, False],
+])
+def test_recorded_expiry_disable_waits_for_consecutive_complete_checks(recorded_expiry_focus_case, disabled_sequence):
+    ui, root, anchor, xpath, live = recorded_expiry_focus_case
+    snapshots = []
+    for disabled in disabled_sequence:
+        snapshot = ET.fromstring(ET.tostring(root))
+        next(snapshot.iter("XCUIElementTypeTextField")).set("enabled", "false" if disabled else "true")
+        snapshots.append(ET.tostring(snapshot, encoding="unicode"))
+    ui._ios_get_source_xml.side_effect = snapshots
+    assert ui._ios_wait_bank_field_focus("offline", payment.BANK_CARD_FIELD_LABELS[1], anchor, xpath, live.id,
+                                         completed_roles=("number",)) is live
+    assert ui._bank_focus_state["reads"] == len(snapshots)
+    assert ui._bank_focus_state["stable_reads"] == 2
+    assert ui._bank_focus_state["last_pending_reason"] == "field_disabled_pending_number"
+    assert ui.client.call_count == disabled_sequence.count(False)
+    live.tap.assert_not_called(); live.clear_text.assert_not_called(); live.set_text.assert_not_called()
+    ui.client.click.assert_not_called(); ui.client.send_keys.assert_not_called()
+
+
+def test_recorded_expiry_continuous_disable_times_out_without_controls(recorded_expiry_focus_case, offline):
+    ui, _, anchor, xpath, live = recorded_expiry_focus_case
+    with pytest.raises(payment.BankFieldVerificationError, match="^focus_stability_timeout$"):
+        ui._ios_wait_bank_field_focus("offline", payment.BANK_CARD_FIELD_LABELS[1], anchor, xpath, live.id,
+                                      wait_seconds=2, completed_roles=("number",))
+    assert offline.now == 2 and ui._bank_focus_state["reads"] == 4
+    assert ui._bank_focus_state["last_pending_reason"] == "field_disabled_pending_number"
+    assert ui._bank_focus_state["stable_reads"] == 0
+    ui.client.assert_not_called()
+    live.tap.assert_not_called(); live.clear_text.assert_not_called(); live.set_text.assert_not_called()
+
+
+@pytest.mark.parametrize("role,completed", [(1, ()), (1, ("expiry",)), (1, ("number", "expiry")),
+                                            (0, ("number",)), (2, ("number",)), (3, ("number",))])
+def test_recorded_expiry_wait_permission_is_narrow(recorded_expiry_focus_case, role, completed):
+    ui, _, anchor, xpath, live = recorded_expiry_focus_case
+    with pytest.raises(payment.BankFieldVerificationError, match="^field_unavailable_number$"):
+        ui._ios_wait_bank_field_focus("offline", payment.BANK_CARD_FIELD_LABELS[role], anchor, xpath, live.id,
+                                      completed_roles=completed)
+    assert ui._bank_focus_state["reads"] == 1
+    ui.client.assert_not_called()
+
+
+@pytest.mark.parametrize("fault", ["amount", "duplicate_pay", "duplicate_role", "other_disabled", "number_hidden",
+                                   "target_disabled", "target_hidden", "ancestor_disabled", "ancestor_hidden",
+                                   "web_bounds", "app", "dialog", "keyboard", "missing_label", "missing_number_label"])
+def test_recorded_expiry_disable_cannot_mask_hard_failure(recorded_expiry_focus_case, fault):
+    ui, root, anchor, xpath, live = recorded_expiry_focus_case
+    fields = list(root.iter("XCUIElementTypeTextField"))
+    parents = {child: parent for parent in root.iter() for child in parent}
+    pay = next(item for item in root.iter("XCUIElementTypeButton") if payment.bank_button_amount(item) is not None)
+    if fault == "amount":
+        for key in ("label", "name"):
+            pay.set(key, "請支付 HK$ 6.00")
+    elif fault == "duplicate_pay":
+        parents[pay].append(ET.fromstring(ET.tostring(pay)))
+    elif fault == "duplicate_role":
+        fields[2].set("placeholderValue", "月 / 年")
+    elif fault in ("other_disabled", "target_disabled", "target_hidden", "number_hidden"):
+        index = {"other_disabled": 2, "target_disabled": 1, "target_hidden": 1, "number_hidden": 0}[fault]
+        fields[index].set("visible" if fault.endswith("hidden") else "enabled", "false")
+    elif fault.startswith("ancestor_"):
+        parents[fields[0]].set("enabled" if fault.endswith("disabled") else "visible", "false")
+    elif fault == "web_bounds":
+        next(root.iter("XCUIElementTypeWebView")).set("width", "390")
+    elif fault == "app":
+        root.set("bundleId", "example.invalid")
+    elif fault == "dialog":
+        node(root, "Alert", "offline-dialog")
+    elif fault == "keyboard":
+        next(root.iter("XCUIElementTypeKeyboard")).set("y", "200")
+    else:
+        role = 0 if fault == "missing_number_label" else 1
+        prompt = next(item for item in root.iter("XCUIElementTypeStaticText")
+                      if payment.bank_labelled(item, payment.BANK_CARD_FIELD_LABELS[role]))
+        for item in (prompt, fields[role]):
+            for key in ("label", "name", "value", "placeholderValue"):
+                item.set(key, "")
+    with pytest.raises(payment.BankFieldVerificationError) as error:
+        ui._ios_wait_bank_field_focus("offline", payment.BANK_CARD_FIELD_LABELS[1], anchor, xpath, live.id,
+                                      completed_roles=("number",))
+    assert not isinstance(error.value, (payment.BankFieldLabelPendingError, payment.BankFieldAvailabilityPendingError))
+    assert error.value.reason != "focus_stability_timeout"
+    assert ui._bank_focus_state["reads"] == 1 and ui._bank_focus_state["stable_reads"] == 0
+    ui.client.assert_not_called()
+    live.tap.assert_not_called(); live.clear_text.assert_not_called(); live.set_text.assert_not_called()
+
+
+@pytest.mark.parametrize("fault", ["disabled", "hidden", "duplicate", "missing_id"])
+def test_recorded_expiry_recovered_xml_still_requires_live_checks(recorded_expiry_focus_case, fault):
+    ui, root, anchor, xpath, live = recorded_expiry_focus_case
+    disabled = ET.tostring(root, encoding="unicode")
+    next(root.iter("XCUIElementTypeTextField")).set("enabled", "true")
+    ui._ios_get_source_xml.side_effect = [disabled, ET.tostring(root, encoding="unicode")]
+    if fault == "disabled":
+        live.enabled = False
+    elif fault == "hidden":
+        live.displayed = False
+    elif fault == "duplicate":
+        ui.client.return_value.find_elements.return_value = [live, live]
+    else:
+        live.id = None
+    with pytest.raises(payment.BankFieldVerificationError, match="^live_element_"):
+        ui._ios_wait_bank_field_focus("offline", payment.BANK_CARD_FIELD_LABELS[1], anchor, xpath, "offline-expiry",
+                                      completed_roles=("number",))
+    assert ui._bank_focus_state["reads"] == 2
+    live.tap.assert_not_called(); live.clear_text.assert_not_called(); live.set_text.assert_not_called()
+
+
+def test_recorded_expiry_recovery_requires_stable_live_id(recorded_expiry_focus_case):
+    ui, root, anchor, xpath, live = recorded_expiry_focus_case
+    disabled = ET.tostring(root, encoding="unicode")
+    next(root.iter("XCUIElementTypeTextField")).set("enabled", "true")
+    recovered = ET.tostring(root, encoding="unicode")
+    ui._ios_get_source_xml.side_effect = [disabled, recovered, recovered, recovered]
+    refreshed = Mock(id="offline-refreshed", displayed=True, enabled=True)
+    ui.client.return_value.find_elements.side_effect = [[live], [refreshed], [refreshed]]
+    assert ui._ios_wait_bank_field_focus("offline", payment.BANK_CARD_FIELD_LABELS[1], anchor, xpath, live.id,
+                                         completed_roles=("number",)) is refreshed
+    assert ui._bank_focus_state["reads"] == 4 and ui._bank_focus_state["stable_reads"] == 2
+    for field in (live, refreshed):
+        field.tap.assert_not_called(); field.clear_text.assert_not_called(); field.set_text.assert_not_called()
+
+
+def test_expiry_fixture_has_only_whitelisted_text_and_structure(recorded_expiry_focus_case):
+    _, root, anchor, _, _ = recorded_expiry_focus_case
+    safe = {"", "卡號", "卡号", "月 / 年", "月/年", "CVV 碼", "CVV", "持卡人姓名", "需付總額",
+            "HK$", "付款方式", "銀行卡", "完成", "Done", "有效期", "5.00", "HK$ 5.00", "請支付 HK$ 5.00", "offline-card"}
+    structural = {"type", "visible", "enabled", "x", "y", "width", "height", "selected", "focused", "bundleId"}
+    text_keys = {"label", "name", "value", "placeholderValue"}
+    for tree in (root, anchor):
+        for item in tree.iter():
+            assert set(item.attrib) <= structural | text_keys
+            for key in text_keys:
+                assert item.get(key, "") in safe
+            assert item.text is None or not item.text.strip()
 
 
 @pytest.fixture

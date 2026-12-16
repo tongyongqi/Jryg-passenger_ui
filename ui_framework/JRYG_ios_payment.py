@@ -46,6 +46,10 @@ class BankFieldLabelPendingError(BankFieldVerificationError):
     """浮动标签尚未匹配，仅允许有界只读等待；不重点击或填写。"""
 
 
+class BankFieldAvailabilityPendingError(BankFieldVerificationError):
+    """已填卡号暂时禁用；其余锚点校验已通过，但不得返回可操作字段。"""
+
+
 PAYMENT_CONTROL_TYPES = ("XCUIElementTypeButton", "XCUIElementTypeStaticText", "XCUIElementTypeLink")
 
 
@@ -600,8 +604,36 @@ def bank_window_path_key(xpath):
     return re.sub(r"/XCUIElementTypeWindow\[\d+\](?=/)", "/XCUIElementTypeWindow", xpath)
 
 
-def anchored_bank_field(root, labels, anchor):
-    """聚焦时仅沿已完整核验的表单结构定位字段，不放开滚出视口的标题或付款按钮。"""
+def bank_inert_webview_signature(web, form, parents):
+    """仅识别表单之外的隐藏 1x1 空壳；返回结构签名，不将其标记为可见或可操作。"""
+    if web is None or form is None:
+        return None
+    # 内层节点不能单独取得豁免：最外层 WebView 的整条子树也必须为空壳。
+    ancestor = parents.get(web)
+    while ancestor is not None:
+        if ancestor.tag == "XCUIElementTypeWebView":
+            web = ancestor
+        ancestor = parents.get(ancestor)
+    if (web.tag != "XCUIElementTypeWebView"
+            or form in web.iter() or web in form.iter()
+            or payment_node_bounds(web) != (0, 0, 1, 1)):
+        return None
+    signature = []
+    for node in web.iter():
+        bounds = payment_node_bounds(node)
+        if (node.tag not in ("XCUIElementTypeWebView", "XCUIElementTypeOther")
+                or node.get("visible") != "false" or node.get("enabled") != "true"
+                or bounds is None or bounds[:2] != (0, 0)
+                or not (0 < bounds[2] <= 10 and 0 < bounds[3] <= 10)
+                or any(node.get(key, "").strip() for key in ("label", "name", "value", "placeholderValue"))
+                or (node.text or "").strip() or (node.tail or "").strip()):
+            return None
+        signature.append((node.tag, len(node), bounds))
+    return tuple(signature)
+
+
+def anchored_bank_field(root, labels, anchor, *, completed_roles=()):
+    """沿完整锚点定位；默认严格拒绝禁用，仅已填卡号→月/年可报告只读等待。"""
     form, nodes, _ = bank_card_context(anchor)
     expected_fields = [labelled_bank_field(anchor, role) for role in BANK_CARD_FIELD_LABELS]
     if root.get("bundleId") != anchor.get("bundleId"):
@@ -736,6 +768,13 @@ def anchored_bank_field(root, labels, anchor):
     for aw, lw in zip(anchor_webs, live_webs):
         aw_node = expected.get(aw)
         lw_node = current.get(lw)
+        # 批量运行可能保留独立隐藏 WebView 空壳。仅当其前后路径、结构均未变化
+        # 且不属于当前表单链时免除“必须可见”检查；数量和有效表单校验不放宽。
+        inert = bank_inert_webview_signature(aw_node, form, anchor_parents)
+        if inert is not None:
+            if aw != lw or bank_inert_webview_signature(lw_node, live_form, parents) != inert:
+                raise BankFieldVerificationError("background_webview_changed")
+            continue
         if lw_node is None or not payment_node_available(lw_node, parents):
             raise BankFieldVerificationError("webview_bounds_or_visibility_changed")
         if payment_node_bounds(lw_node) != payment_node_bounds(aw_node):
@@ -751,6 +790,7 @@ def anchored_bank_field(root, labels, anchor):
         raise BankFieldVerificationError("field_count_changed")
     selected = None
     pending_roles = []
+    disabled_number_pending = False
     viewport = payment_node_bounds(live_form)
     groups = {parents[field] for field in fields if field in parents}
     prompt_nodes = set()
@@ -783,20 +823,37 @@ def anchored_bank_field(root, labels, anchor):
             raise BankFieldVerificationError("field_path_changed_" + role_name)
         live = matched[0]
         if not payment_node_available(live, parents, overrides):
-            raise BankFieldVerificationError("field_unavailable_" + role_name)
+            # 只分类为 pending，不视为可用：必须是本轮已填卡号自身禁用，
+            # 当前正聚焦月/年；隐藏、祖先禁用和其他字段不可用仍立即拒绝。
+            if not (role_name == "number" and tuple(labels) == BANK_CARD_FIELD_LABELS[1]
+                    and tuple(completed_roles) == ("number",)
+                    and live.get("visible") == "true" and live.get("enabled") == "false"):
+                raise BankFieldVerificationError("field_unavailable_" + role_name)
+            ancestor = parents.get(live)
+            while ancestor is not None:
+                if (ancestor.get("enabled") == "false"
+                        or (ancestor.get("visible") == "false" and ancestor not in overrides)):
+                    raise BankFieldVerificationError("field_unavailable_" + role_name)
+                ancestor = parents.get(ancestor)
+            disabled_number_pending = True
         if tuple(role) == tuple(labels):
             selected = live
     pay = bank_submit_button(anchor)
     live_pay = None
-    if (root_overrides or (keyboard_visible and overrides)) and live_form is not None:
-        pay_candidates = [n for n in live_form.iter() if n.tag == "XCUIElementTypeButton" and bank_button_amount(n) is not None]
-        if len(pay_candidates) == 1:
-            live_pay = pay_candidates[0]
+    pay_candidates = [n for n in live_form.iter() if n.tag == "XCUIElementTypeButton"
+                      and (bank_button_amount(n) is not None or bank_labelled(n, ("請支付", "请支付", "Pay")))]
+    if len(pay_candidates) != 1:
+        raise BankFieldVerificationError("payment_button_or_amount_changed")
+    if root_overrides or (keyboard_visible and overrides):
+        live_pay = pay_candidates[0]
     if live_pay is None:
         live_pay = current.get(key(anchor, pay))
     if live_pay is None or bank_button_amount(live_pay) != bank_button_amount(pay):
         raise BankFieldVerificationError("payment_button_or_amount_changed")
     if pending_roles:
+        # 未匹配的字段也必须可用，不能让缺标签隐藏禁用/隐藏字段（含其祖先）。
+        if any(not payment_node_available(field, parents, overrides) for field in fields):
+            raise BankFieldVerificationError("field_labels_unconfirmed_with_unavailable_field")
         raise BankFieldLabelPendingError("floating_label_pending_" + "_".join(pending_roles))
     bounds = payment_node_bounds(selected) if selected is not None else None
     if bounds is None or viewport is None:
@@ -810,6 +867,9 @@ def anchored_bank_field(root, labels, anchor):
             kb = payment_node_bounds(keyboard)
             if kb is None or y + h > kb[1]:
                 raise BankFieldVerificationError("field_keyboard_obscured")
+    if disabled_number_pending:
+        # 所有硬约束检查结束后才发出等待信号；禁用期间不返回任何操作控件。
+        raise BankFieldAvailabilityPendingError("field_disabled_pending_number")
     return selected
 
 
@@ -1544,8 +1604,9 @@ class HKIOSPaymentMixin:
         self._ios_save_bank_form_diagnostic()
         raise TimeoutError(f"{tag}: 信用卡表单加载或结构核验超时（{wait_seconds}秒），停止，不跳过或重复付款")
 
-    def _ios_wait_bank_field_focus(self, tag, labels, anchor, xpath, element_id, wait_seconds=15):
-        """聚焦后仅只读等待两次稳定结构及原ID；不重点击、不清空、不输入。"""
+    def _ios_wait_bank_field_focus(self, tag, labels, anchor, xpath, element_id, wait_seconds=15,
+                                   *, completed_roles=()):
+        """聚焦后有界只读等待完整校验及两次稳定结构/身份；不重点击或输入。"""
         deadline = time.monotonic() + wait_seconds
         previous = None
         stable = 0
@@ -1558,21 +1619,15 @@ class HKIOSPaymentMixin:
             root = ET.fromstring(self._bank_focus_source)
             state["reason"] = "anchor_validation"
             try:
-                node = anchored_bank_field(root, labels, anchor)
-            except BankFieldLabelPendingError as exc:
-                state.update(reason=exc.reason, stable_reads=0)
+                node = anchored_bank_field(root, labels, anchor, completed_roles=completed_roles)
+            except (BankFieldLabelPendingError, BankFieldAvailabilityPendingError) as exc:
+                state.update(reason=exc.reason, last_pending_reason=exc.reason, stable_reads=0)
                 previous, stable = None, 0
                 time.sleep(min(0.5, max(0, deadline - time.monotonic())))
                 continue
             except BankFieldVerificationError as exc:
-                state["reason"] = exc.reason
-                import os, time as _time
-                os.makedirs("report/diagnostics", exist_ok=True)
-                _ts = int(_time.time() * 1000000)
-                with open(f"report/diagnostics/{_ts}_focus_root.xml", "w") as f:
-                    f.write(ET.tostring(root, encoding="unicode"))
-                with open(f"report/diagnostics/{_ts}_focus_anchor.xml", "w") as f:
-                    f.write(ET.tostring(anchor, encoding="unicode"))
+                state.update(reason=exc.reason, stable_reads=0)
+                # 调用方保存脱敏 bank_form_diagnostic；不将已填卡号的原始 XML 落盘。
                 raise
             live_xpath = payment_node_xpath(root, node)
             if (re.sub(r"/XCUIElementType(?:TextField|SecureTextField)\[\d+\]", "/XCUIElementTypeTextField",
@@ -1600,7 +1655,7 @@ class HKIOSPaymentMixin:
             if not controls[0].displayed or not controls[0].enabled:
                 state["reason"] = "live_element_unavailable"
                 raise BankFieldVerificationError(state["reason"])
-            signature = (live_xpath, tuple((field.tag, payment_node_bounds(field)) for field in root.iter()
+            signature = (controls[0].id, live_xpath, tuple((field.tag, payment_node_bounds(field)) for field in root.iter()
                                            if field.tag in ("XCUIElementTypeTextField", "XCUIElementTypeSecureTextField")),
                          tuple(payment_node_bounds(kb) for kb in root.iter("XCUIElementTypeKeyboard")
                                if kb.get("visible") == "true"))
@@ -1609,7 +1664,7 @@ class HKIOSPaymentMixin:
             state.update(reason="focus_stabilizing", stable_reads=stable)
             if stable >= 2 and time.monotonic() < deadline:
                 state["reason"] = "focus_confirmed"
-                logger.info("【%s】银行卡聚焦结构及原控件身份已连续两次只读核验，不重复点击字段", tag)
+                logger.info("【%s】银行卡聚焦结构及当前控件身份已连续两次只读核验，不重复点击字段", tag)
                 return controls[0]
             time.sleep(min(0.5, max(0, deadline - time.monotonic())))
         state["reason"] = "focus_stability_timeout"

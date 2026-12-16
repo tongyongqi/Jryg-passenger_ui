@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """香港iOS包车与打表批量入口；保留原文件名，当前执行七个场景。
 
-直接运行本入口才允许发送钉钉批次摘要；调试传入--no-dingtalk强制静默。
+直接运行或由明确授权的launchd调度器调用时发送钉钉摘要；调试传入--no-dingtalk强制静默。
 传入--collect-only只收集用例，不准备设备或执行订单。
 """
 
@@ -26,20 +26,25 @@ def main(argv: Optional[Sequence[str]] = None, *, manual_run: bool = False) -> i
         return 2
 
     args = list(sys.argv[1:] if argv is None else argv)
-    silent = not manual_run or "--no-dingtalk" in args or any(
+    environment = os.environ.copy()
+    scheduled_run = (environment.get("HK_IOS_DINGTALK_SOURCE") == "JRYG_run_scheduled_ios.py"
+                     and bool(environment.get("HK_IOS_SCHEDULE_NOTIFICATION_MARKER"))
+                     and not environment.get("HK_IOS_SCHEDULE_SCOPE"))
+    silent = not (manual_run or scheduled_run) or "--no-dingtalk" in args or any(
         arg in args for arg in ("--collect-only", "--co", "--help", "-h", "--retry-failed", "--charter-bankcard-only")
     )
     args = [arg for arg in args if arg != "--no-dingtalk"]
-    environment = os.environ.copy()
-    if environment.get("HK_IOS_SCHEDULE_NOTIFICATION_MARKER") or environment.get("HK_IOS_SCHEDULE_SCOPE"):
+    if environment.get("HK_IOS_SCHEDULE_SCOPE") or (
+            environment.get("HK_IOS_SCHEDULE_NOTIFICATION_MARKER") and not scheduled_run):
         silent = True
-    environment["HK_IOS_DINGTALK_SOURCE"] = "" if silent else Path(__file__).name
+    environment["HK_IOS_DINGTALK_SOURCE"] = ("" if silent else
+        "JRYG_run_scheduled_ios.py" if scheduled_run else Path(__file__).name)
     if silent:
         environment["HK_IOS_DINGTALK_ENABLED"] = "0"
     else:
         environment.setdefault("HK_IOS_DINGTALK_ENABLED", "1")
     print("[钉钉报告] 本次静默，不发送群消息。" if environment["HK_IOS_DINGTALK_ENABLED"].strip().lower()
-          not in ("1", "true", "yes", "on") else "[钉钉报告] 手动入口：批次结束后发送一次摘要。", flush=True)
+          not in ("1", "true", "yes", "on") else "[钉钉报告] 已授权入口：批次结束后发送一次摘要。", flush=True)
     if "--charter-bankcard-only" in args:
         if args != ["--charter-bankcard-only"]:
             print("银行卡单例模式不能与其他场景或参数组合。", file=sys.stderr)

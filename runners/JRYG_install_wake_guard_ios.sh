@@ -21,7 +21,7 @@ if [[ "$(/usr/bin/plutil -extract Label raw -o - "$SOURCE")" != "$LABEL" ]]; the
     exit 2
 fi
 if [[ "$MODE" == "--check" ]]; then
-    echo "等待期保护：每天14:10运行系统caffeinate，15分钟后退出；只读检查，不执行订单或付款。"
+    echo "等待期保护：每天05:55运行系统caffeinate，15分钟后退出；只读检查，不执行订单或付款。"
     exit 0
 fi
 
@@ -91,4 +91,4 @@ if ! /bin/launchctl bootstrap "$DOMAIN" "$DESTINATION"; then
     echo "防休眠任务加载失败；配置已保留，请检查LaunchAgents。未执行订单，未自动重试。"
     exit 2
 fi
-echo "已启用每日14:10等待期防休眠，持续15分钟；加载时不立即运行，不修改订单计划。"
+echo "已启用每日05:55等待期防休眠，持续15分钟；加载时不立即运行，不修改订单计划。"

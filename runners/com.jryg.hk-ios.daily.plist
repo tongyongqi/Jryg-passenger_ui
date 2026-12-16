@@ -15,14 +15,16 @@
     <key>StartCalendarInterval</key>
     <dict>
         <key>Hour</key>
-        <integer>14</integer>
+        <integer>6</integer>
         <key>Minute</key>
-        <integer>15</integer>
+        <integer>0</integer>
     </dict>
     <key>EnvironmentVariables</key>
     <dict>
-        <key>HK_IOS_DAILY_AT</key><string>14:15</string>
         <key>HK_IOS_DINGTALK_ENABLED</key><string>1</string>
+        <key>HK_DRIVER_UI_STOP_AFTER</key><string>submitted</string>
+        <key>HK_IOS_SKIP_APP_RESET</key><string>0</string>
+        <key>PYTHONUNBUFFERED</key><string>1</string>
     </dict>
     <key>RunAtLoad</key>
     <false/>

@@ -106,13 +106,23 @@ def notification_marker(scheduled_at=None):
     return directory / "notification.json"
 
 
+def schedule_notification_environment(marker):
+    """完整定时批次显式授权通知；配置/环境关闭或单例调试仍静默。"""
+    enabled = (os.environ.get("HK_IOS_DINGTALK_ENABLED", "1").strip().lower()
+               in ("1", "true", "yes", "on")
+               and not os.environ.get("HK_IOS_SCHEDULE_SCOPE") and _dingtalk_enabled())
+    return {"HK_IOS_DINGTALK_ENABLED": "1" if enabled else "0",
+            "HK_IOS_DINGTALK_SOURCE": "JRYG_run_scheduled_ios.py" if enabled else "",
+            "HK_IOS_SCHEDULE_NOTIFICATION_MARKER": str(marker)}
+
+
 def notify_schedule_failure(reason_code, scheduled_at=None):
-    """缺少本次批次记录时保存启动失败摘要；定时任务不发送群消息。"""
+    """缺少本次批次记录时发送一次启动失败摘要；与子批次共用去重标记。"""
     marker = notification_marker(scheduled_at)
     if marker.exists():
         return
     previous = {key: os.environ.get(key) for key in
-                ("HK_IOS_DINGTALK_ENABLED", "HK_IOS_SCHEDULE_NOTIFICATION_MARKER")}
+                ("HK_IOS_DINGTALK_ENABLED", "HK_IOS_DINGTALK_SOURCE", "HK_IOS_SCHEDULE_NOTIFICATION_MARKER")}
     try:
         from ui_framework.JRYG_dingtalk_report import CASE_LABELS, notify_batch
         marker.parent.mkdir(parents=True, exist_ok=True)
@@ -122,8 +132,7 @@ def notify_schedule_failure(reason_code, scheduled_at=None):
                    "cases": [{"case": case, "status": "not_run"} for case in cases]}
         path = marker.with_name("batch_result.json")
         path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.environ["HK_IOS_SCHEDULE_NOTIFICATION_MARKER"] = str(marker)
-        os.environ["HK_IOS_DINGTALK_ENABLED"] = "0"
+        os.environ.update(schedule_notification_environment(marker))
         notify_batch(path)
     except (Exception, KeyboardInterrupt) as exc:
         log(f"启动失败通知未确认（{type(exc).__name__}），不影响任务退出码，不自动重发")
@@ -137,11 +146,10 @@ def notify_schedule_failure(reason_code, scheduled_at=None):
 
 def execute_batch(notification_marker=None):
     environment = os.environ.copy()
-    environment["HK_IOS_DINGTALK_ENABLED"] = "0"
-    environment.pop("HK_IOS_DINGTALK_SOURCE", None)
     if notification_marker is None:
         notification_marker = REPORT_DIR / "scheduled" / datetime.now().strftime("%Y%m%d") / "notification.json"
-    environment["HK_IOS_SCHEDULE_NOTIFICATION_MARKER"] = str(notification_marker)
+    environment.update(schedule_notification_environment(notification_marker))
+    environment.pop("PYTEST_ADDOPTS", None)  # 不继承交互终端的单例过滤/调试参数。
     environment["PATH"] = ":".join(dict.fromkeys([
         str(PYTHON.parent), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin",
         "/usr/sbin", "/sbin", *environment.get("PATH", "").split(":"),

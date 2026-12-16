@@ -156,6 +156,25 @@ def test_entry_notification_environment_is_explicit_and_debug_stays_silent(monke
     assert {key: os.environ.get(key) for key in keys} == before
 
 
+@pytest.mark.parametrize("args,enabled", [([], "1"), (["--no-dingtalk"], "0"),
+                                        (["--collect-only"], "0"), (["--retry-failed"], "0")])
+def test_launchd_notification_authorization_survives_entry_without_real_execution(monkeypatch, args, enabled):
+    for key in ("HK_IOS_DINGTALK_SOURCE", "HK_IOS_DINGTALK_ENABLED",
+                "HK_IOS_SCHEDULE_NOTIFICATION_MARKER", "HK_IOS_SCHEDULE_SCOPE"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("HK_IOS_DINGTALK_SOURCE", "JRYG_run_scheduled_ios.py")
+    monkeypatch.setenv("HK_IOS_DINGTALK_ENABLED", "1")
+    monkeypatch.setenv("HK_IOS_SCHEDULE_NOTIFICATION_MARKER", "/offline/notification.json")
+    monkeypatch.setattr(entry.sys, "platform", "darwin")
+    launch = Mock()
+    monkeypatch.setattr(entry.os, "execve", launch)
+    assert entry.main(args) == 0
+    environment = launch.call_args.args[2]
+    assert environment["HK_IOS_DINGTALK_ENABLED"] == enabled
+    assert environment["HK_IOS_DINGTALK_SOURCE"] == ("JRYG_run_scheduled_ios.py" if enabled == "1" else "")
+    assert environment["HK_IOS_SCHEDULE_NOTIFICATION_MARKER"] == "/offline/notification.json"
+
+
 def test_direct_script_run_authorizes_manual_notification_without_real_execution(monkeypatch):
     import runpy
 

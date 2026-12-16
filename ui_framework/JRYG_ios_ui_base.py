@@ -1565,7 +1565,7 @@ class iOSBase(HKIOSPaymentMixin):
         """唯一信用卡表单内按标签填写；字段及付款只尝试一次，未知响应不重提。"""
         from ui_framework.JRYG_ios_payment import (BANK_CARD_FIELD_LABELS, bank_submit_button, bank_button_amount,
                                                   anchored_bank_field, bank_keyboard_done, bank_form_diagnostic,
-                                                  payment_node_xpath, payment_node_bounds)
+                                                  payment_node_xpath, payment_node_bounds, BankFieldVerificationError)
 
         if (getattr(self, "_bank_form_attempted", False) is True
                 or getattr(self, "_bank_submit_attempted", False) is True):
@@ -1579,7 +1579,8 @@ class iOSBase(HKIOSPaymentMixin):
             (BANK_CARD_FIELD_LABELS[3], E.TEST_CARD_HOLDER, "持卡人姓名"),
         ]
 
-        for placeholders, value, label in card_fields:
+        completed_roles = []
+        for role_name, (placeholders, value, label) in zip(("number", "expiry", "cvv", "holder"), card_fields):
             if not isinstance(value, str) or not value.strip():
                 raise RuntimeError(f"{tag}: 银行卡字段配置无效，停止，不提交")
             phase = "field_lookup"
@@ -1597,7 +1598,8 @@ class iOSBase(HKIOSPaymentMixin):
                 phase = "focus_tap"
                 field.tap()
                 phase = "focus_recheck"
-                live = self._ios_wait_bank_field_focus(tag, placeholders, anchor, xpath, original_field_id)
+                live = self._ios_wait_bank_field_focus(tag, placeholders, anchor, xpath, original_field_id,
+                                                       completed_roles=tuple(completed_roles))
                 source = self._bank_focus_source
                 phase = "clear_request"
                 live.clear_text()
@@ -1611,35 +1613,27 @@ class iOSBase(HKIOSPaymentMixin):
                 if focus:
                     source = self._bank_focus_source
                 self._bank_form_diagnostic = bank_form_diagnostic(source)
+                reason = exc.reason if isinstance(exc, BankFieldVerificationError) else "unconfirmed_operation"
                 self._bank_form_diagnostic["input_failure"] = {"field_role": label, "operation": phase,
-                                                               "error_type": type(exc).__name__, "focus_check": dict(focus)}
-                if source and phase in ("field_lookup", "focus_tap"):
-                    from pathlib import Path
-                    _diag_dir = Path("report/diagnostics")
-                    _diag_dir.mkdir(parents=True, exist_ok=True)
-                    _ts = int(time.time() * 1000000)
-                    with open(_diag_dir / f"{_ts}_holder_fail_root.xml", "w") as _f:
-                        _f.write(source)
-                    _anchor_xml = ET.tostring(anchor, encoding="unicode")
-                    with open(_diag_dir / f"{_ts}_holder_fail_anchor.xml", "w") as _f:
-                        _f.write(_anchor_xml)
+                                                               "error_type": type(exc).__name__, "reason": reason,
+                                                               "focus_check": dict(focus)}
+                # 后续字段定位失败时页面可能已有卡号；仅保存脱敏结构，禁止原始 XML 落盘。
                 self._ios_save_bank_form_diagnostic()
-                logger.warning("【%s】银行卡%s阶段=%s，异常类型=%s，聚焦拒绝码=%s；不重复输入，原始响应及字段内容不记录",
-                               tag, label, phase, type(exc).__name__, focus.get("reason", "not_focus_check"))
+                logger.warning("【%s】银行卡%s阶段=%s，异常类型=%s，拒绝码=%s；不重复输入，原始响应及字段内容不记录",
+                               tag, label, phase, type(exc).__name__, reason)
                 raise RuntimeError(f"{tag}: {label}输入响应或控件核验未确认（{phase}），停止，不重复填写") from None
+            completed_roles.append(role_name)
             logger.info("【%s】已按唯一标签填写%s（内容不记录）", tag, label)
 
         root = ET.fromstring(self._ios_get_source_xml())
         try:
             done = bank_keyboard_done(root)
         except RuntimeError:
-            from pathlib import Path
-            _diag_dir = Path("report/diagnostics")
-            _diag_dir.mkdir(parents=True, exist_ok=True)
-            _ts = int(time.time() * 1000000)
-            with open(_diag_dir / f"{_ts}_keyboard_done_fail.xml", "w") as _f:
-                _f.write(ET.tostring(root, encoding="unicode"))
-            raise
+            self._bank_form_diagnostic = bank_form_diagnostic(ET.tostring(root, encoding="unicode"))
+            self._bank_form_diagnostic["input_failure"] = {"operation": "keyboard_done_lookup",
+                                                           "reason": "keyboard_done_unconfirmed"}
+            self._ios_save_bank_form_diagnostic()
+            raise RuntimeError(f"{tag}: 收键盘控件核验失败，不重复填写或提交") from None
         if done is not None:
             xpath = payment_node_xpath(root, done)
             elements = self.client(xpath=xpath).find_elements()
