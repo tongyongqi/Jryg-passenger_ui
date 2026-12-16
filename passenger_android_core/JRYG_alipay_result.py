@@ -135,6 +135,30 @@ def ocr_payment_texts(observations):
     return texts
 
 
+def ocr_payment_texts_relaxed(observations):
+    """蒙层场景放宽置信度下限，补充金额与上下文；失败字样仍按冲突处理。
+
+    仅供 require_context 成功判定使用：必须同时命中金额、上下文与SUCCESS，
+    低置信文字单独不足以判定成功。
+    """
+    texts = []
+    for item in observations:
+        if not isinstance(item, dict) or not isinstance(item.get("text"), str):
+            continue
+        values = [item.get(key) for key in ("confidence", "x", "y", "width", "height")]
+        if not all(type(value) in (int, float) for value in values):
+            continue
+        confidence, x, y, width, height = values
+        onscreen = (0 <= x < 1 and 0.12 <= y < 0.9 and 0 < width <= 1
+                    and 0 < height <= 1 and x + width <= 1.01 and y + height <= 1.01)
+        failed = FAILURE.search(item["text"]) or any(label in item["text"] for label in FAILURE_LABELS)
+        if onscreen and failed and 0 <= confidence < 0.8:
+            texts.append("ALIPAY_OCR_CONFLICT")
+        if onscreen and 0.5 <= confidence <= 1:
+            texts.append(item["text"])
+    return texts
+
+
 def has_success_hint(observations):
     """低置信正文 SUCCESS 只阻止再次付款，不能作为已成功的证据。"""
     candidates = [dict(item, confidence=0.8) for item in observations if isinstance(item, dict)
@@ -215,6 +239,14 @@ def read_page_result(client, native_texts, *, deadline, use_visual=True, expecte
                 SUCCESS.fullmatch(text.strip()) for text in dom_texts)
             if "ALIPAY_OCR_CONFLICT" in texts:
                 return ("pending_success", "ocr_underlay") if pending_success else ("unknown", "none")
+            # 蒙层遮挡时金额与上下文常被压低置信度，放宽后仍需金额+上下文+SUCCESS三者齐全
+            relaxed = ocr_payment_texts_relaxed(observations)
+            if "ALIPAY_OCR_CONFLICT" not in relaxed:
+                relaxed_status = payment_result(relaxed, require_context=True, expected_amount=expected_amount)
+                if (relaxed_status == "success" and expected_amount is not None
+                        and payment_amount(relaxed) == expected_amount
+                        and _page_order_matches(relaxed, expected_order)):
+                    return "success", "ocr_underlay"
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return ("pending_success", "ocr_underlay") if pending_success else ("unknown", "none")
@@ -242,6 +274,16 @@ def read_page_result(client, native_texts, *, deadline, use_visual=True, expecte
                 status = "unknown"
             if status != "unknown":
                 return status, "ocr_underlay"
+            # 增强识别同样放宽置信度，仍需金额+上下文+SUCCESS三者齐全
+            relaxed_enhanced = ocr_payment_texts_relaxed(mapped)
+            if "ALIPAY_OCR_CONFLICT" not in relaxed_enhanced:
+                relaxed_status = payment_result(relaxed_enhanced, require_context=True,
+                                                expected_amount=expected_amount)
+                combined = texts + relaxed_enhanced
+                if (relaxed_status == "success" and expected_amount is not None
+                        and payment_amount(combined) == expected_amount
+                        and _page_order_matches(combined, expected_order)):
+                    return "success", "ocr_underlay"
             return ("pending_success", "ocr_underlay") if pending_success else ("unknown", "none")
     except Exception:
         return ("pending_success", "ocr_underlay") if pending_success else ("unknown", "none")
