@@ -80,7 +80,11 @@ DEVICE_UDID=$("$PYTHON" -c 'from ui_framework.JRYG_config import SETTINGS; print
 WDA_URL=$("$PYTHON" -c 'from ui_framework.JRYG_config import SETTINGS; print(SETTINGS["device"]["wda_url"])') || exit 1
 
 # 验证设备已连接
-xcrun devicectl device info details -d "$DEVICE_UDID" --timeout 20 >/dev/null || exit 1
+if ! xcrun devicectl device info details -d "$DEVICE_UDID" --timeout 20 >/dev/null; then
+    echo "[错误] iPhone连接检查未通过，停止，不启动订单用例。"
+    echo "请提前连接USB、解锁iPhone并确认信任此电脑及开发者模式；Mac运行时可保持锁屏。"
+    exit 1
+fi
 
 # 创建日志目录
 mkdir -p "$BASE_DIR/logs"
@@ -198,13 +202,18 @@ if ! wda_ready; then
     fi
     # iproxy 就绪后再次检查 WDA，仍未就绪则通过 xcodebuild 编译启动
     if ! wda_ready; then
+        SIGNING_ARGS=(CODE_SIGN_STYLE=Automatic)
+        if [ "${HK_IOS_UNATTENDED:-0}" = "1" ]; then
+            echo "[准备设备] 无人值守模式：使用已配置的签名及描述文件，不自动更新开发者账号或描述文件，不解锁Mac。"
+        else
+            SIGNING_ARGS+=(-allowProvisioningUpdates)
+        fi
         xcodebuild test \
             -project "$BASE_DIR/iOS-Tagent/WebDriverAgent.xcodeproj" \
             -scheme WebDriverAgentRunner \
             -derivedDataPath "$BASE_DIR/iOS-Tagent/DerivedData-ios" \
             -destination "id=$DEVICE_UDID" \
-            -allowProvisioningUpdates \
-            CODE_SIGN_STYLE=Automatic \
+            "${SIGNING_ARGS[@]}" \
             >"$BASE_DIR/logs/wda-ios.log" 2>&1 &
         XCODE_PID=$!
         # 轮询等待 WDA 就绪（最多 90 次 × 2 秒 = 180 秒）
@@ -221,18 +230,23 @@ fi
 
 # 最终确认 WDA 已就绪
 if ! wda_ready; then
-    if grep -q 'Developer App Certificate is not trusted' "$BASE_DIR/logs/wda-ios.log" 2>/dev/null; then
+    if [ -n "$XCODE_PID" ] && grep -q 'Developer App Certificate is not trusted' "$BASE_DIR/logs/wda-ios.log" 2>/dev/null; then
         echo "[错误] WDA开发者证书尚未在iPhone上获得信任。"
         echo "请在手机打开：设置 → 通用 → VPN与设备管理 → 开发者App → 信任，然后重新运行；无需打开Xcode。"
-    elif [ -n "$XCODE_PID" ] && grep -Eq "error: (No Accounts:|No profiles for |No signing certificate )" "$BASE_DIR/logs/wda-ios.log" 2>/dev/null; then
-        echo "[错误] WDA签名配置不可用：Xcode开发者账号、描述文件或签名证书缺失。"
+    elif [ -n "$XCODE_PID" ] && grep -Eiq 'Developer Mode.*(disabled|not enabled)|enable Developer Mode' "$BASE_DIR/logs/wda-ios.log" 2>/dev/null; then
+        echo "[错误] iPhone开发者模式未开启，请提前在手机设置 → 隐私与安全 → 开发者模式中完成授权。"
+    elif [ -n "$XCODE_PID" ] && grep -Eiq 'error: (No Accounts:|No profiles for |No signing certificate )|User interaction is not allowed|errSecInteractionNotAllowed|errSecAuthFailed|errSecInternalComponent' "$BASE_DIR/logs/wda-ios.log" 2>/dev/null; then
+        echo "[错误] WDA签名配置不可用：Xcode账号、描述文件、证书或签名私钥访问授权异常。"
         echo "请在Xcode → Settings → Accounts登录对应Apple ID；打开iOS-Tagent/WebDriverAgent.xcodeproj，选择WebDriverAgentRunner → Signing & Capabilities，启用Automatically manage signing并选择正确Team。"
-        echo "选择已连接的iPhone，执行Product → Test以生成描述文件并验证WDA；之后可继续从Python入口运行。"
-        echo "本次失败发生在订单用例启动前，未下单或付款；签名需人工配置，不自动重试。详情：$BASE_DIR/logs/wda-ios.log"
+        echo "提前在前台完成签名钥匙串对codesign的访问授权，选择已连接的iPhone执行Product → Test；不要等锁屏定时任务处理授权弹窗。"
+        echo "本次失败发生在当前订单用例启动前，未启动该用例的下单或付款；签名需人工配置，不自动重试。详情：$BASE_DIR/logs/wda-ios.log"
+        echo "完成授权后，在无批次运行时用bash runners/JRYG_run_hk_ios.sh --prepare-only验证；该入口不执行订单。"
         exit 78
     else
         echo "[错误] WDA 未就绪，请检查 logs/wda-ios.log、签名和设备信任状态。"
+        echo "如构建停在codesign或授权弹窗，请提前在前台完成签名钥匙串授权；延长等待或解锁Mac不是自动重试方案。"
     fi
+    echo "当前订单用例尚未启动；请先在空闲时运行bash runners/JRYG_run_hk_ios.sh --prepare-only验证设备。"
     exit 1
 fi
 

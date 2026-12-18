@@ -22,7 +22,8 @@ def no_real_execution(monkeypatch):
         TimeoutExpired=subprocess.TimeoutExpired,
     ))
     monkeypatch.setattr(scheduled, "notify_schedule_failure", Mock())
-    for key in ("HK_IOS_DINGTALK_ENABLED", "HK_IOS_SCHEDULE_NOTIFICATION_MARKER"):
+    monkeypatch.setattr(scheduled, "_dingtalk_enabled", lambda: True)
+    for key in ("HK_IOS_DINGTALK_ENABLED", "HK_IOS_SCHEDULE_NOTIFICATION_MARKER", "HK_IOS_UNATTENDED"):
         monkeypatch.delenv(key, raising=False)
 
 
@@ -47,8 +48,6 @@ def sandbox(tmp_path, monkeypatch):
     monkeypatch.setattr(scheduled, "mac_state", Mock(return_value={
         "logged_in": True, "locked": True, "ac_power": True,
     }))
-    monkeypatch.setattr(scheduled.subprocess, "run", Mock(return_value=SimpleNamespace(
-        returncode=0, stdout="test-only unlock", stderr="")))
     monkeypatch.setattr(scheduled, "awake_for_run", Mock(side_effect=lambda: nullcontext()))
     monkeypatch.setattr(scheduled, "execute_batch", Mock(return_value=0))
     return clock
@@ -74,6 +73,9 @@ def test_locked_mac_continues_without_unlocking(sandbox, locked):
     assert saved["status"] == "completed"
     assert saved["mac_locked"] is locked
     scheduled.awake_for_run.assert_called_once()
+    scheduled.subprocess.run.assert_not_called()
+    scheduled.subprocess.Popen.assert_not_called()
+    scheduled.notify_schedule_failure.assert_called_once_with("runner_failed", None)
 
 
 @pytest.mark.parametrize("field", ["logged_in", "ac_power"])
@@ -380,6 +382,21 @@ def test_signal_forwarded_to_existing_batch_no_restart(monkeypatch):
     assert command == [str(scheduled.PYTHON), str(scheduled.ENTRY)]
     assert scheduled.subprocess.Popen.call_args.kwargs["cwd"] == str(scheduled.PROJECT)
     assert handlers[signal.SIGTERM] == "previous"
+
+
+@pytest.mark.parametrize("notify", ["0", "1"])
+def test_scheduled_child_is_unattended_even_with_notifications_disabled(monkeypatch, notify):
+    child = Mock()
+    child.wait.return_value = 0
+    child.poll.return_value = 0
+    monkeypatch.setenv("HK_IOS_DINGTALK_ENABLED", notify)
+    monkeypatch.setenv("HK_IOS_UNATTENDED", "0")
+    monkeypatch.setattr(scheduled.subprocess, "Popen", Mock(return_value=child))
+    assert scheduled.execute_batch() == 0
+    environment = scheduled.subprocess.Popen.call_args.kwargs["env"]
+    assert environment["HK_IOS_UNATTENDED"] == "1"
+    assert environment["HK_IOS_DINGTALK_ENABLED"] == notify
+    assert scheduled.os.environ["HK_IOS_UNATTENDED"] == "0"
 
 
 def test_launchd_manifest_no_immediate_run_or_failure_restart():

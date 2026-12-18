@@ -1,4 +1,4 @@
-"""每天06:00执行香港iOS批次；系统须提前唤醒，锁屏时从钥匙串读取密码自动解锁。"""
+"""每天06:00执行香港iOS批次；系统须提前唤醒，允许Mac保持锁屏，不读取电脑密码。"""
 
 import argparse
 from contextlib import contextmanager
@@ -21,7 +21,6 @@ REPORT_DIR = PROJECT / "report"
 LOG_DIR = PROJECT / "logs" / "scheduled"
 PYTHON = PROJECT / ".venv" / "bin" / "python"
 ENTRY = PROJECT / "JRYG_run_six_scenarios_ios.py"
-UNLOCK_SCRIPT = PROJECT / "runners" / "JRYG_unlock_mac.sh"
 WINDOW_START = clock_time(6, 0)
 WINDOW_END = clock_time(6, 10)
 
@@ -149,6 +148,7 @@ def execute_batch(notification_marker=None):
     if notification_marker is None:
         notification_marker = REPORT_DIR / "scheduled" / datetime.now().strftime("%Y%m%d") / "notification.json"
     environment.update(schedule_notification_environment(notification_marker))
+    environment["HK_IOS_UNATTENDED"] = "1"
     environment.pop("PYTEST_ADDOPTS", None)  # 不继承交互终端的单例过滤/调试参数。
     environment["PATH"] = ":".join(dict.fromkeys([
         str(PYTHON.parent), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin",
@@ -247,22 +247,9 @@ def run_scheduled(scheduled_at=None):
                 log("唤醒准备期间用户会话或供电发生变化，停止，不启动订单")
                 notify_schedule_failure("session_unavailable", scheduled_at)
                 return 2
-            # 检测到锁屏时从钥匙串读取密码自动解锁
             if state["locked"]:
-                log("检测到屏幕已锁定，尝试自动解锁（从钥匙串读取密码，不硬编码）")
-                unlock_result = subprocess.run(
-                    ["/bin/bash", str(UNLOCK_SCRIPT)],
-                    capture_output=True, text=True, timeout=30,
-                )
-                for line in unlock_result.stdout.strip().splitlines():
-                    log(f"[解锁] {line}")
-                if unlock_result.returncode != 0:
-                    for line in unlock_result.stderr.strip().splitlines():
-                        log(f"[解锁错误] {line}")
-                    log("自动解锁失败，继续执行但UI操作可能受影响")
-                else:
-                    state = mac_state()
-                    log("解锁后锁屏状态：" + {True: "仍锁屏", False: "已解锁", None: "无法确认"}[state["locked"]])
+                log("Mac保持锁屏继续执行；不读取电脑密码，不调用屏幕解锁")
+            log("下单前将在批次锁内逐例检查iPhone连接、WDA及手机解锁状态；设备未就绪不启动订单")
             now = datetime.now()
             if not in_schedule_window(now, scheduled_at):
                 log("准备完成时已超过启动窗口，跳过，不补跑")
@@ -290,7 +277,7 @@ def run_scheduled(scheduled_at=None):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Mac先由pmset提前唤醒，06:00启动UI自动化；锁屏时自动解锁")
+    parser = argparse.ArgumentParser(description="Mac先由pmset提前唤醒，06:00启动UI自动化；允许保持锁屏，不读取电脑密码")
     parser.add_argument("--run", action="store_true", help="在指定启动窗口真实执行订单和付款，不自动重试")
     parser.add_argument("--scheduled-at", type=parse_scheduled_at,
                         help="临时单次执行的本机时间 YYYY-MM-DDTHH:MM，不改变每日06:00计划")
@@ -306,7 +293,8 @@ def main(argv=None):
             return run_scheduled(args.scheduled_at)
         state = mac_state()
         log("只读检查：" + json.dumps(state, ensure_ascii=False))
-        log("休眠中的电脑无法执行此脚本；请核对pmset提前唤醒计划，并保持Mac已登录解锁")
+        log("休眠中的电脑无法执行此脚本；请核对pmset提前唤醒计划，保持Mac已登录并接电，允许锁屏")
+        log("首次运行前在前台完成签名钥匙串、iPhone信任及开发者模式授权；空闲时用bash runners/JRYG_run_hk_ios.sh --prepare-only验证设备，不下单")
         log("未执行订单，未唤醒显示器，未启用定时任务")
         return 0
     except Exception as exc:

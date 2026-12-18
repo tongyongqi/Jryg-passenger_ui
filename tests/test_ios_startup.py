@@ -87,6 +87,13 @@ def test_exit_78_without_ios_preparation_contract_does_not_classify_signing(tmp_
     ("error: No Accounts: Add a new account in Accounts settings.", True, False, 78),
     ("error: No profiles for 'com.tyq.WebDriverAgentRunner.xctrunner' were found", True, False, 78),
     ("error: No signing certificate 'Apple Development' found", True, False, 78),
+    ("codesign: User interaction is not allowed.", True, False, 78),
+    ("codesign: errSecInteractionNotAllowed", True, False, 78),
+    ("codesign: errSecAuthFailed", True, False, 78),
+    ("codesign: errSecInternalComponent", True, False, 78),
+    ("codesign: User interaction is not allowed.", False, False, 1),
+    ("codesign: User interaction is not allowed.", True, True, 0),
+    ("Developer Mode is disabled", True, False, 1),
     ("error: No Accounts: Add a new account", False, False, 1),
     ("error: compilation failed", True, False, 1),
     ("Developer App Certificate is not trusted", True, False, 1),
@@ -105,9 +112,63 @@ def test_shell_reports_signing_only_for_current_failed_build(tmp_path, log, star
     assert result.returncode == expected
     if expected == 78:
         assert "Signing & Capabilities" in result.stdout
-        assert "未下单或付款" in result.stdout
+        assert "未启动该用例的下单或付款" in result.stdout
+        assert "签名钥匙串" in result.stdout
+        assert "--prepare-only" in result.stdout
     else:
         assert "WDA签名配置不可用" not in result.stdout
+
+
+@pytest.mark.parametrize("unattended", [None, "0", "1"])
+def test_wda_build_only_updates_provisioning_in_attended_mode(tmp_path, unattended):
+    source = (Path(runner.BASE_DIR) / "runners/JRYG_run_hk_ios.sh").read_text()
+    block = source[source.index("        SIGNING_ARGS="):source.index("        XCODE_PID=$!")]
+    (tmp_path / "logs").mkdir()
+    env = {**os.environ, "BASE_DIR": str(tmp_path), "DEVICE_UDID": "offline-device"}
+    env.pop("HK_IOS_UNATTENDED", None)
+    if unattended is not None:
+        env["HK_IOS_UNATTENDED"] = unattended
+    command = 'xcodebuild() { printf "%s\\n" "$@" > "$BASE_DIR/build-args"; };\n' + block + '\nwait $!'
+    result = subprocess.run(["/bin/bash", "-uc", command], env=env,
+                            capture_output=True, text=True, timeout=5)
+    assert result.returncode == 0, result.stderr
+    args = (tmp_path / "build-args").read_text().splitlines()
+    assert args[0] == "test"
+    assert "CODE_SIGN_STYLE=Automatic" in args
+    assert ("-allowProvisioningUpdates" in args) is (unattended != "1")
+    assert "id=offline-device" in args
+
+
+@pytest.mark.parametrize("connected", [False, True])
+def test_device_connection_check_blocks_before_wda(connected):
+    source = (Path(runner.BASE_DIR) / "runners/JRYG_run_hk_ios.sh").read_text()
+    block = source.split("# 验证设备已连接\n", 1)[1].split("# 创建日志目录", 1)[0]
+    command = 'DEVICE_UDID=offline-device; xcrun() { return ' + ("0" if connected else "1") + '; };\n'
+    result = subprocess.run(["/bin/bash", "-uc", command + block + '\necho WDA_ALLOWED'],
+                            capture_output=True, text=True, timeout=5)
+    assert result.returncode == (0 if connected else 1)
+    assert ("WDA_ALLOWED" in result.stdout) is connected
+    if not connected:
+        assert "信任此电脑" in result.stdout
+        assert "不启动订单用例" in result.stdout
+
+
+@pytest.mark.parametrize("phone_ready,prepare_only", [(False, 0), (False, 1), (True, 0), (True, 1)])
+def test_phone_and_prepare_only_gates_precede_all_business(phone_ready, prepare_only):
+    source = (Path(runner.BASE_DIR) / "runners/JRYG_run_hk_ios.sh").read_text()
+    start = source.index('"$PYTHON" -m ui_framework.JRYG_device_guard --wda-url "$WDA_URL" &')
+    end = source.index("# 每次任务运行前重置 App 状态")
+    command = 'fake_guard() { return ' + ("0" if phone_ready else "1") + '; };\n'
+    command += f'PYTHON=fake_guard; WDA_URL=http://offline.invalid; PREPARE_ONLY={prepare_only};\n'
+    result = subprocess.run(["/bin/bash", "-uc", command + source[start:end] + '\necho BUSINESS_ALLOWED'],
+                            capture_output=True, text=True, timeout=5)
+    assert result.returncode == (0 if phone_ready else 1)
+    assert ("BUSINESS_ALLOWED" in result.stdout) is (phone_ready and not prepare_only)
+    if phone_ready and prepare_only:
+        assert "未执行订单用例" in result.stdout
+    if not phone_ready:
+        assert "iPhone未确认解锁" in result.stdout
+    assert source.index("# 验证设备已连接") < source.index("# 最终确认 WDA 已就绪") < start < end
 
 
 def test_batch_entry_and_order_labels_match_current_five_cases(monkeypatch, capsys):

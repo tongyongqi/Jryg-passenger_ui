@@ -124,7 +124,12 @@ def report_payload(summary_file):
     if summary.get("startup_failure") is True:
         reasons = {"entry_missing": "项目解释器或测试入口缺失", "session_unavailable": "用户会话或供电不满足启动条件",
                    "runner_failed": "批次未生成最终通知，可能启动失败或异常退出",
-                   "window_missed": "触发或准备完成时已超过启动窗口，未执行订单或付款"}
+                   "window_missed": "触发或准备完成时已超过启动窗口，未执行订单或付款",
+                   "entry_failed": "定时入口发生未预期异常，未能启动批次",
+                   "unlock_timeout": "自动解锁超时（90秒），可能钥匙串授权或辅助功能弹窗被阻塞",
+                   "unlock_permission": "自动解锁失败，辅助功能权限未授权（System Events 被阻止）",
+                   "unlock_still_locked": "自动解锁脚本已执行但屏幕仍处于锁定状态",
+                   "unlock_unknown": "自动解锁失败，退出码异常"}
         reason = reasons.get(summary.get("reason_code"), "定时入口异常，未能生成最终批次结果")
         prefix = "定时任务已跳过：" if summary.get("reason_code") == "window_missed" else "定时任务启动失败："
         lines.extend(["", "> " + prefix + reason,

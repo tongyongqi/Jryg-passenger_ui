@@ -143,6 +143,52 @@ def test_disabled_start_failure_never_sends_and_restores_environment(sandbox, mo
     assert json.loads(scheduled.notification_marker().read_text())["status"] == "disabled"
 
 
+@pytest.mark.parametrize("reason_code,expected_text", [
+    ("unlock_timeout", "自动解锁超时"),
+    ("unlock_permission", "辅助功能权限未授权"),
+    ("unlock_still_locked", "仍处于锁定状态"),
+    ("unlock_unknown", "退出码异常"),
+    ("entry_failed", "未预期异常"),
+])
+def test_unlock_reason_codes_produce_specific_notification_text(sandbox, reason_code, expected_text):
+    scheduled.notify_schedule_failure(reason_code)
+    path = scheduled.notification_marker().with_name("batch_result.json")
+    text = json.dumps(report.report_payload(path), ensure_ascii=False)
+    assert expected_text in text
+    assert "定时入口异常" not in text
+
+
+@pytest.mark.parametrize("exit_code,status", [(0, "passed"), (1, "failed"), (78, "failed")])
+def test_locked_mac_uses_child_result_and_never_unlocks_or_repeats(sandbox, monkeypatch, exit_code, status):
+    scheduled.mac_state.return_value["locked"] = True
+
+    def child(notification_marker):
+        for key, value in scheduled.schedule_notification_environment(notification_marker).items():
+            monkeypatch.setenv(key, value)
+        report.notify_batch(final_summary(sandbox / "child_result.json", status, exit_code))
+        return exit_code
+
+    scheduled.execute_batch.side_effect = child
+    assert scheduled.run_scheduled() == exit_code
+    assert scheduled.run_scheduled() == 0
+    scheduled.execute_batch.assert_called_once()
+    scheduled.subprocess.run.assert_not_called()
+    report.send_report.assert_called_once_with(sandbox / "child_result.json")
+    assert not scheduled.notification_marker().with_name("batch_result.json").exists()
+    assert json.loads((sandbox / "ios_schedule_result.json").read_text())["mac_locked"] is True
+
+
+def test_historical_unlock_failure_marker_is_not_erased_or_retried(sandbox):
+    scheduled.notify_schedule_failure("unlock_timeout")
+    scheduled.mac_state.return_value["locked"] = True
+    assert scheduled.run_scheduled() == 0
+    scheduled.execute_batch.assert_not_called()
+    scheduled.subprocess.run.assert_not_called()
+    report.send_report.assert_called_once()
+    path = scheduled.notification_marker().with_name("batch_result.json")
+    assert json.loads(path.read_text())["reason_code"] == "unlock_timeout"
+
+
 @pytest.mark.parametrize("exit_code", [0, 1])
 def test_running_retry_never_notifies_as_final(tmp_path, monkeypatch, exit_code):
     monkeypatch.setenv("HK_IOS_DINGTALK_SOURCE", "JRYG_run_six_scenarios_ios.py")
