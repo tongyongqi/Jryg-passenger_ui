@@ -452,9 +452,19 @@ class AndroidPassengerMixin(AndroidLoginMixin):
         logger.info("Android首页实际起点已确认：%s", actual[0])
 
     def _android_configure_addresses(self, tag, start, end):
-        """按起点→终点设置路线，使用默认/预约地名别名并等待确认呼叫页。"""
+        """按起点→终点设置路线，使用默认/预约地名别名并等待确认呼叫页。
+
+        定位失败（显示"正在獲取上車地點"或"當前城市暫未開通服務"）时，
+        仍直接点击起点输入框搜索香港地址，不等待定位恢复。
+        """
         self._android_call_route_key = None
         self._android_retry_estimate_quote = None
+        # 检测定位异常状态并记录日志
+        home_texts = self._android_get_all_texts(self.client)
+        home_joined = "".join(home_texts)
+        if any(kw in home_joined for kw in ("正在獲取上車地點", "正在获取上车地点", "當前城市暫未開通服務", "当前城市暂未开通服务")):
+            logger.info(f"【{tag}】首页定位异常（%s），直接点击起点输入框搜索地址，不等待定位", 
+                        "正在獲取上車地點" if "獲取" in home_joined or "获取" in home_joined else "城市未开通服务")
         limits = self.order_settings["order_validation"]
         booking_names = {"铜锣湾": ["銅鑼灣", "铜锣湾"], E.BOOKING_START_ADDRESS: ["銅鑼灣(地鐵站)", "銅鑼灣地鐵站", "铜锣湾地铁站"]}
         start_names = limits["start_names"] if start == E.DEFAULT_START_ADDRESS else booking_names.get(start, [start])

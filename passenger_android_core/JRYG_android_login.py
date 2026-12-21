@@ -9,6 +9,7 @@ import warnings
 import xml.etree.ElementTree as ET
 
 from . import JRYG_android_ui_elements as E
+from .JRYG_logger import logger
 
 
 @dataclass(frozen=True)
@@ -530,7 +531,15 @@ class AndroidLoginMixin:
                     time.sleep(3)
                 continue
             key = (page, authenticated, ET.tostring(root))
-            if page == "unknown" or key in acted:
+            if page == "unknown":
+                visible = [n.get("text") or n.get("content-desc") or ""
+                           for n in self._login_visible(root)
+                           if (n.get("text") or n.get("content-desc") or "").strip()]
+                logger.info("【%s】登录页状态=unknown，可见文本=%s，package=%s",
+                            tag, visible[:10], package)
+                time.sleep(0.5)
+                continue
+            if key in acted:
                 time.sleep(0.5)
                 continue
             acted.add(key)

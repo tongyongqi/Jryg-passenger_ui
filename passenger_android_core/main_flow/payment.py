@@ -18,10 +18,8 @@ class AndroidOTPNotReadyError(RuntimeError):
     """OTP页面切换或键盘重排暂未就绪，只允许只读等待。"""
 
 
-class AndroidPaymentMixin:
+class AndroidPaymentMixin(HKAndroidPaymentMixin):
     """适配Android卡表单与支付宝页面，保留共享入口的预付/后付区分。"""
-
-    _android_pay = HKAndroidPaymentMixin._android_pay
 
     def _android_select_postpaid_channel(self, tag, payment):
         """后付费用页选择指定渠道并确认，不适用于预付确认并呼叫。"""
@@ -330,20 +328,18 @@ class AndroidPaymentMixin:
         self._wait(finished, "Android 支付结果未确认，禁止冒充通过", timeout=45)
         self._click_text(["打開", "打开"], exact=True, required=False)
 
-    _android_alipay_result = HKAndroidPaymentMixin._android_alipay_result
-    _android_alipay_payment_page_left = HKAndroidPaymentMixin._android_alipay_payment_page_left
-    _android_wait_and_click_alipay_pay_now = HKAndroidPaymentMixin._android_wait_and_click_alipay_pay_now
-    _android_wait_and_close_safari_alert = HKAndroidPaymentMixin._android_wait_and_close_safari_alert
-    _android_complete_alipay_payment = HKAndroidPaymentMixin._android_complete_alipay_payment
-
     def _android_visual_alipay_pay_now(self, tag, deadline):
         from passenger_android_core.JRYG_alipay_visual import click_bound_pay_now
 
         return click_bound_pay_now(self, tag, deadline)
 
     def _android_alipay_bound_order(self):
-        """仅接受已提交后付且乘客、调度及司机会话一致的非旧订单。"""
-        if self.CAR_TYPE != "meter" or getattr(self, "_postpaid_submission_started", False) is not True:
+        """接受已提交后付或预付场景的当前订单，要求乘客、调度及司机会话一致。"""
+        postpaid = (self.CAR_TYPE == "meter"
+                    and getattr(self, "_postpaid_submission_started", False) is True)
+        prepaid = (self.CAR_TYPE in ("charter", "online")
+                   and getattr(self, "_prepayment_submission_started", False) is True)
+        if not postpaid and not prepaid:
             return None
         order_no = getattr(self, "current_order_no", None)
         api = getattr(self, "driver_api", None)
@@ -380,11 +376,15 @@ class AndroidPaymentMixin:
         return type(detail.get("order_status")) is int and detail["order_status"] == 8
 
     def _android_alipay_return_to_app(self, tag, *, allow_unconfirmed=False):
-        """渠道成功后返回App；结果未知时仅允许可靠绑定后付单返回继续只读核验。"""
+        """渠道成功后返回App；结果未知时仅允许可靠绑定单返回继续只读核验。"""
         from passenger_android_core.JRYG_alipay_result import BROWSER_PACKAGES
 
-        if allow_unconfirmed and not self._android_alipay_bound_order():
-            return False
+        if allow_unconfirmed:
+            # 后付需要绑定订单才允许返回；预付已提交支付时允许返回等待下单结果
+            prepaid_submitted = (self.CAR_TYPE in ("charter", "online")
+                                 and getattr(self, "_prepayment_submission_started", False) is True)
+            if not prepaid_submitted and not self._android_alipay_bound_order():
+                return False
         driver = self.client.driver
         if driver.current_package == E.PASSENGER_BUNDLE_ID:
             return True
@@ -448,16 +448,60 @@ class AndroidPaymentMixin:
                     return False
             elements = self.client(**{"text" if exact else "textContains": text_kw}).find_elements()
         except Exception:
-            return False
+            elements = []
         if len(elements) > 1:
             raise RuntimeError("Android 支付控件不唯一，禁止点击")
-        if not elements:
-            return False
+        if elements:
+            try:
+                elements[0].click()
+                return True
+            except Exception as exc:
+                if text_kw == "Pay Now":
+                    raise AlipayPaymentTapUncertainError("Pay Now点击已发出，禁止重复提交") from exc
+                return False
+        # UiSelector 定位失败时，遍历 page_source XML 按 text 属性匹配可点击 Button 节点
+        if not elements and text_kw == "Pay Now":
+            return self._android_click_pay_now_from_xml(text_kw)
+        return False
+
+    def _android_click_pay_now_from_xml(self, text_kw):
+        """WebView 内 UiSelector 可能定位不到 Button，直接解析 page_source XML 匹配按钮 bounds 点击。"""
         try:
-            elements[0].click()
-        except Exception as exc:
-            if text_kw == "Pay Now":
-                raise AlipayPaymentTapUncertainError("Pay Now点击已发出，禁止重复提交") from exc
+            source = self.client.driver.page_source
+            root = ET.fromstring(source)
+        except Exception:
+            logger.warning("【Pay Now XML兜底】page_source 解析失败")
             return False
+        # 收集所有 text 精确匹配且 clickable=true 的节点
+        matches = []
+        visible_texts = []
+        for node in root.iter():
+            txt = (node.get("text") or "").strip()
+            if not txt:
+                continue
+            if node.get("displayed", "true") == "true":
+                visible_texts.append(txt)
+            if txt == text_kw and node.get("clickable") == "true" and node.get("displayed", "true") == "true":
+                bounds_str = node.get("bounds", "")
+                m = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", bounds_str)
+                if m:
+                    x1, y1, x2, y2 = map(int, m.groups())
+                    if x2 > x1 and y2 > y1:
+                        matches.append((node, x1, y1, x2, y2))
+        if not matches:
+            logger.warning("【Pay Now XML兜底】页面未找到可点击的 '%s' 按钮；可见文本: %s",
+                           text_kw, visible_texts[:20])
+            return False
+        if len(matches) > 1:
+            logger.error("【Pay Now XML兜底】找到 %d 个 '%s' 按钮，禁止点击；可见文本: %s",
+                         len(matches), text_kw, visible_texts[:20])
+            raise RuntimeError("Android 支付控件不唯一，禁止点击")
+        _, x1, y1, x2, y2 = matches[0]
+        cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+        logger.info("【Pay Now XML兜底】UiSelector 未定位到按钮，从 XML bounds 点击 (%d,%d)", cx, cy)
+        try:
+            self.client.driver.tap([(cx, cy)])
+        except Exception as exc:
+            raise AlipayPaymentTapUncertainError("Pay Now XML兜底点击已发出，禁止重复提交") from exc
         return True
 

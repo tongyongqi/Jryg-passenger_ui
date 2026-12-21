@@ -121,12 +121,37 @@ def _native_guard(driver, package):
     return any("simulation-wallet" in (node.get("text") or "").lower() for node in nodes)
 
 
+def _page_only_order_no(subject, snapshot):
+    """预付场景订单号尚未由API绑定时，从页面唯一订单号推导本单。
+
+    仅接受页面中恰好一个合法12位订单号（含字母与数字），且不属于本轮已完成订单；
+    页面出现多个订单号或格式非法时返回None，避免误付其他单。
+    """
+    if not snapshot:
+        return None
+    joined = "\n".join(ocr_payment_texts(snapshot["observations"]))
+    orders = set(re.findall(r"\b[A-Z0-9]{12}\b", joined))
+    if len(orders) != 1:
+        return None
+    order_no = orders.pop()
+    if not re.search(r"[A-Z]", order_no) or not re.search(r"[0-9]", order_no):
+        return None
+    if order_no in getattr(subject, "_completed_orders_before_run", set()):
+        return None
+    return order_no
+
+
 def click_bound_pay_now(subject, tag, deadline):
     order_no = subject._android_alipay_bound_order()
     expected_amount = getattr(subject, "_alipay_expected_amount", None)
     driver = subject.client.driver
     package = driver.current_package
-    if not order_no or expected_amount is None or package not in BROWSER_PACKAGES:
+    if expected_amount is None or package not in BROWSER_PACKAGES:
+        return False
+    # 后付场景必须由API绑定本单；预付场景订单号尚未绑定，允许从页面唯一订单号推导
+    prepaid = (getattr(subject, "CAR_TYPE", None) in ("charter", "online")
+               and getattr(subject, "_prepayment_submission_started", False) is True)
+    if not order_no and not prepaid:
         return False
     if not _native_guard(driver, package):
         return False
@@ -135,6 +160,13 @@ def click_bound_pay_now(subject, tag, deadline):
             and payment_result(ocr_payment_texts(first_snapshot["observations"])) != "failure"):
         subject._alipay_success_pending = True
         return False
+    if not order_no:
+        # 预付场景订单号尚未由API绑定，用页面唯一订单号推导本单
+        order_no = _page_only_order_no(subject, first_snapshot)
+        if not order_no:
+            logger.info("【%s】Alipay视觉路径：页面未给出唯一订单号，跳过视觉点击", tag)
+            return False
+        logger.info("【%s】Alipay视觉路径：预付场景按页面唯一订单号 %s 绑定本单", tag, order_no)
     first = wallet_page(first_snapshot, order_no, expected_amount)
     if not first or not _native_guard(driver, package):
         return False
@@ -144,10 +176,13 @@ def click_bound_pay_now(subject, tag, deadline):
         subject._alipay_success_pending = True
         return False
     second = wallet_page(second_snapshot, order_no, expected_amount)
+    bound_now = subject._android_alipay_bound_order()
+    current_now = getattr(subject, "current_order_no", None)
     if (not second or first["size"] != second["size"] or first["overlay"] != second["overlay"]
             or any(abs(a - b) > 0.015 for a, b in zip(first["bounds"], second["bounds"]))
             or time.monotonic() >= deadline or not _native_guard(driver, package)
-            or subject._android_alipay_bound_order() != order_no):
+            or (bound_now is not None and bound_now != order_no)
+            or (bound_now is None and current_now not in (None, order_no))):
         return False
     width, height = subject.client.window_size()
     if (width, height) != second["size"]:

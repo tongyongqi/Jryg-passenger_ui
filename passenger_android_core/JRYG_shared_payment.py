@@ -7,13 +7,21 @@
 """
 
 import re
+import shlex
+import subprocess
 import time
+from urllib.parse import parse_qs, urlsplit
+import xml.etree.ElementTree as ET
 
 from .JRYG_logger import logger
 
 
 class AlipayPaymentTapUncertainError(RuntimeError):
     """付款点击已发出但响应异常，调用方只能等待结果，不能再次提交。"""
+
+
+class AlipayPageStuckError(TimeoutError):
+    """Alipay 沙箱一直在加载，尚未点击 Pay Now。"""
 
 
 class HKAndroidPaymentMixin:
@@ -129,9 +137,104 @@ class HKAndroidPaymentMixin:
             self._alipay_payment_page_left = True
         return getattr(self, "_alipay_payment_page_left", False) is True
 
+    def _alipay_page_is_loading(self):
+        """由前台浏览器中的沙箱标题和加载文案共同确认。"""
+        from .JRYG_alipay_result import BROWSER_PACKAGES
+
+        driver = self.client.driver
+        package = driver.current_package
+        if package not in BROWSER_PACKAGES:
+            return False
+        texts = {text.strip().lower() for text in self._android_get_all_texts(self.client)}
+        return (driver.current_package == package and "simulation-wallet" in texts
+                and bool(texts.intersection({"loading...", "loading…", "loading"}))
+                and not any(marker in text for text in texts
+                            for marker in ("pay now", "success", "hkd", "hdk", "order amount", "return to merchant")))
+
+    @staticmethod
+    def _alipay_sandbox_url(value):
+        """仅接受带唯一支付 code 的 Alipay HK 沙箱 HTTPS 链接。"""
+        if not re.fullmatch(r"https://psp\.ac\.alipay\.com/page/simulation-wallet/acwallet/"
+                            r"alipayconnectcode\.html\?[A-Za-z0-9_=&-]+", value):
+            return None
+        try:
+            params = parse_qs(urlsplit(value).query, keep_blank_values=True, strict_parsing=True)
+        except ValueError:
+            return None
+        if (set(params) not in ({"code", "pspName"}, {"code", "pspName", "loadMode"})
+                or params.get("pspName") != ["ALIPAY_HK"] or params.get("loadMode", ["2"]) != ["2"]
+                or len(params.get("code", ())) != 1 or not re.fullmatch(r"[A-Za-z0-9_-]+", params["code"][0])):
+            return None
+        return value
+
+    def _read_alipay_sandbox_url(self, package):
+        """从浏览器地址栏读取同一链接；vivo 只显示标题时仅展开地址栏，不导航。"""
+        driver = self.client.driver
+        address_bar_ids = {
+            "com.vivo.browser": {"url_text2"},
+            "com.android.chrome": {"url_bar"},
+        }.get(package, set())
+
+        def address_url(*, editing=False):
+            if driver.current_package != package:
+                return None
+            nodes = ET.fromstring(driver.page_source).iter()
+            candidates = []
+            for node in nodes:
+                owner, _, name = node.get("resource-id", "").partition(":id/")
+                if (owner != package or node.get("package") != package
+                        or node.get("displayed", "true") != "true"):
+                    continue
+                focused_editor = (editing and node.get("class") == "android.widget.EditText"
+                                  and node.get("focused") == "true")
+                if name in address_bar_ids or focused_editor:
+                    candidates.append(node.get("text", "").strip())
+            urls = {url for value in candidates if (url := self._alipay_sandbox_url(value))}
+            return urls.pop() if len(urls) == 1 else None
+
+        url = address_url()
+        if url or package != "com.vivo.browser" or driver.current_package != package:
+            return url
+        bars = self.client(resourceId=package + ":id/address_txt_area_container_rl").find_elements()
+        if len(bars) != 1 or driver.current_package != package:
+            return None
+        bars[0].click()
+        return self._wait(lambda: address_url(editing=True), "未读到完整的 Alipay 沙箱链接", timeout=5)
+
+    def _reopen_stuck_alipay_page(self, tag):
+        """只关闭当前沙箱浏览器并重开原链接，不改订单和付款提交标记。"""
+        driver = self.client.driver
+        package = driver.current_package
+        self._android_screenshot("alipay_page_stuck_before_close.png")
+        if (getattr(self, "_alipay_pay_now_submitted", False)
+                or getattr(self, "_alipay_success_pending", False)
+                or getattr(self, "_alipay_payment_page_left", False)
+                or not self._alipay_page_is_loading() or driver.current_package != package):
+            raise AlipayPageStuckError(f"{tag}: 沙箱页面已变化或付款结果待核对，停止，不重开")
+        try:
+            url = self._read_alipay_sandbox_url(package)
+        except (TimeoutError, ET.ParseError):
+            url = None
+        if not url or driver.current_package != package:
+            raise AlipayPageStuckError(f"{tag}: 无法确认原沙箱链接，停止，不重新下单或提交支付")
+        udid = self.android_settings["device"]["udid"]
+        intent = shlex.join(["am", "start", "-W", "-S", "-a", "android.intent.action.VIEW",
+                             "-c", "android.intent.category.BROWSABLE", "-d", url, "-p", package])
+        logger.info("【%s】关闭当前浏览器并重开原 Alipay 沙箱链接一次，不重新下单或确认支付", tag)
+        try:
+            result = subprocess.run(["adb", "-s", udid, "shell", intent],
+                                    capture_output=True, text=True, check=True, timeout=20)
+        except (OSError, subprocess.SubprocessError):
+            raise AlipayPageStuckError(f"{tag}: 重开原沙箱页面失败，停止，不重新下单或确认支付") from None
+        if "Status: ok" not in result.stdout or driver.current_package != package:
+            raise AlipayPageStuckError(f"{tag}: 重开原沙箱页面未确认，停止，不重新下单或确认支付")
+        self._alipay_browser_panel_dismissed = False
+        self._alipay_next_visual_probe = 0
+
     def _android_wait_and_click_alipay_pay_now(self, tag, wait_seconds=90):
-        """空WebView也先探测成功结果；弹窗清理分段等待，付款仅提交一次。"""
+        """先查结果，加载持续至少 30 秒时单独报错，且仅提交一次付款。"""
         deadline = time.monotonic() + wait_seconds
+        loading_since = None
         logger.info(f"【{tag}】等待Alipay HK支付页加载，最多{wait_seconds}秒，不重复确认支付")
         while time.monotonic() < deadline:
             self._android_alipay_payment_page_left(tag)
@@ -142,6 +245,14 @@ class HKAndroidPaymentMixin:
                 return None
             if getattr(self, "_alipay_pay_now_submitted", False):
                 return None
+            if self._alipay_page_is_loading():
+                if loading_since is None:
+                    loading_since = time.monotonic()
+                    logger.info("【%s】Alipay 沙箱页正在加载，等待 Pay Now", tag)
+                elif time.monotonic() - loading_since >= 30:
+                    raise AlipayPageStuckError(f"{tag}: Alipay 沙箱页loading超过30秒，未点击付款")
+            else:
+                loading_since = None
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
@@ -176,7 +287,7 @@ class HKAndroidPaymentMixin:
         raise TimeoutError(f"{tag}: 等待Alipay HK Pay Now超时（{wait_seconds}秒），未点击付款")
 
     def _android_complete_alipay_payment(self, tag, *, return_home=True):
-        """渠道多源确认或同单只读兜底；返回App不等于已支付，不重新提交。"""
+        """核验支付结果；沙箱卡住时最多重开原链接一次，不重复提交。"""
         self._alipay_next_visual_probe = 0
         self._alipay_return_attempted = False
         scope = (getattr(self, "current_order_no", None), return_home)
@@ -186,8 +297,20 @@ class HKAndroidPaymentMixin:
             self._alipay_success_pending = False
             self._alipay_browser_seen = False
             self._alipay_payment_page_left = False
+            self._alipay_reopen_attempted = False
             self._alipay_submission_scope = scope
-        result = self._android_wait_and_click_alipay_pay_now(tag)
+        try:
+            result = self._android_wait_and_click_alipay_pay_now(tag)
+        except AlipayPageStuckError:
+            if getattr(self, "_alipay_reopen_attempted", False):
+                raise
+            self._alipay_reopen_attempted = True
+            self._reopen_stuck_alipay_page(tag)
+            try:
+                result = self._android_wait_and_click_alipay_pay_now(tag)
+            except AlipayPageStuckError as exc:
+                self._android_screenshot("alipay_page_load_timeout.png")
+                raise AlipayPageStuckError(f"{tag}: 重开原沙箱页面后仍在加载，停止，未重复提交") from exc
         deadline = time.monotonic() + 90
         while not result or result[0] != "success":
             if time.monotonic() >= deadline:

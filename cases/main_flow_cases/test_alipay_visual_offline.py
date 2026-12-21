@@ -2,8 +2,10 @@
 
 from copy import deepcopy
 from decimal import Decimal
+import shlex
 from types import SimpleNamespace
 from unittest.mock import Mock
+from xml.sax.saxutils import quoteattr
 
 from PIL import Image
 import pytest
@@ -54,6 +56,7 @@ def subject(monkeypatch):
     instance._android_safari_click_by_text = Mock(return_value=False)
     instance._android_wait_and_close_safari_alert = Mock()
     instance._android_alipay_result = Mock(return_value=("unknown", "none"))
+    instance._android_get_all_texts = Mock(return_value=["simulation-wallet", "Pay Now", "HKD 5.00"])
     return instance
 
 
@@ -113,6 +116,116 @@ def test_timeout_keeps_evidence_and_does_not_pay(monkeypatch, subject):
     subject.client.click.assert_not_called()
     subject.client.driver.back.assert_not_called()
     subject._android_screenshot.assert_called_once_with("alipay_page_load_timeout.png")
+
+
+def test_loading_stuck_raises_page_stuck_error(monkeypatch, subject):
+    """沙箱页持续loading超过30秒时抛出AlipayPageStuckError，不等到90秒超时。"""
+    monkeypatch.setattr(visual, "read_snapshot", Mock(return_value=None))
+    subject._android_get_all_texts.return_value = ["simulation-wallet", "loading..."]
+    with pytest.raises(shared.AlipayPageStuckError, match="loading超过30秒"):
+        subject._android_wait_and_click_alipay_pay_now("stuck", wait_seconds=90)
+    subject.client.click.assert_not_called()
+
+
+@pytest.mark.parametrize("return_home", [False, True], ids=["charter-prepaid", "meter-postpaid"])
+@pytest.mark.parametrize("recovers", [True, False], ids=["ready-after-reopen", "still-loading"])
+def test_real_order_class_reopens_same_link_once(monkeypatch, subject, return_home, recovers):
+    from cases.main_flow_cases.JRYG_test_android_charter_alipay_order import TestCharterAlipayAndroid
+    from cases.main_flow_cases.JRYG_test_android_meter_epayment_alipay_order import TestMeterEpaymentAlipayAndroid
+
+    cls = TestMeterEpaymentAlipayAndroid if return_home else TestCharterAlipayAndroid
+    instance = cls()
+    vars(instance).update(vars(subject))
+    instance.CAR_TYPE = cls.CAR_TYPE
+    instance._prepayment_submission_started = not return_home
+    instance._postpaid_submission_started = return_home
+    instance.current_order_no = ORDER if return_home else None
+    instance.android_settings = {"device": {"udid": "offline-device"}}
+    instance._android_click_confirm_pay = Mock()
+    instance._android_select_postpaid_channel = Mock()
+    instance._android_alipay_return_to_app = Mock(return_value=True)
+    instance._android_back_to_home = Mock()
+    instance._android_get_all_texts.return_value = ["simulation-wallet", "loading..."]
+    monkeypatch.setattr(visual, "read_snapshot", Mock(return_value=None))
+
+    package = instance.client.driver.current_package
+    url = ("https://psp.ac.alipay.com/page/simulation-wallet/acwallet/alipayconnectcode.html"
+           "?code=offline-code&pspName=ALIPAY_HK&loadMode=2")
+    instance.client.driver.page_source = (
+        f'<hierarchy><node package="{package}" resource-id="{package}:id/url_text2" '
+        f'text={quoteattr(url)} /></hierarchy>')
+
+    def reopen(args, **kwargs):
+        assert args[:4] == ["adb", "-s", "offline-device", "shell"]
+        command = shlex.split(args[4])
+        assert command[:4] == ["am", "start", "-W", "-S"]
+        assert command[command.index("-d") + 1] == url
+        assert command[command.index("-p") + 1] == package
+        if recovers:
+            instance._android_alipay_result.return_value = ("success", "native")
+        return SimpleNamespace(stdout="Status: ok\n")
+
+    adb = Mock(side_effect=reopen)
+    monkeypatch.setattr(shared.subprocess, "run", adb)
+    if recovers:
+        instance._android_complete_alipay_payment("sandbox", return_home=return_home)
+        instance._android_alipay_return_to_app.assert_called_once_with("sandbox")
+        assert instance._android_back_to_home.call_count == int(return_home)
+    else:
+        with pytest.raises(shared.AlipayPageStuckError, match="重开原沙箱页面后仍在加载"):
+            instance._android_complete_alipay_payment("sandbox", return_home=return_home)
+        instance._android_alipay_return_to_app.assert_not_called()
+    adb.assert_called_once()
+    instance.client.click.assert_not_called()
+    instance._android_click_confirm_pay.assert_not_called()
+    instance._android_select_postpaid_channel.assert_not_called()
+    assert instance._prepayment_submission_started is not return_home
+    assert instance._postpaid_submission_started is return_home
+    assert instance._alipay_pay_now_submitted is False
+
+
+def test_vivo_title_only_reads_focused_address_without_navigating(subject):
+    driver = subject.client.driver
+    package = driver.current_package
+    url = ("https://psp.ac.alipay.com/page/simulation-wallet/acwallet/alipayconnectcode.html"
+           "?code=offline-code&pspName=ALIPAY_HK&loadMode=2")
+    driver.page_source = (f'<hierarchy><node package="{package}" resource-id="{package}:id/url_text2" '
+                          'text="simulation-wallet" /></hierarchy>')
+
+    def reveal():
+        driver.page_source = (f'<hierarchy><node package="{package}" resource-id="{package}:id/editor" '
+                              f'class="android.widget.EditText" focused="true" text={quoteattr(url)} /></hierarchy>')
+
+    field = Mock()
+    field.click.side_effect = reveal
+    client = Mock(return_value=SimpleNamespace(find_elements=lambda: [field]))
+    client.driver = driver
+    subject.client = client
+    subject._wait = lambda predicate, message, **kwargs: predicate()
+    assert subject._read_alipay_sandbox_url(package) == url
+    client.assert_called_once_with(resourceId=package + ":id/address_txt_area_container_rl")
+    field.click.assert_called_once_with()
+    driver.back.assert_not_called()
+
+
+@pytest.mark.parametrize("blocked", ["unknown-url", "other-site", "clicked", "pending-success"])
+def test_reopen_without_verified_unsubmitted_sandbox_stops(monkeypatch, subject, blocked):
+    subject._android_get_all_texts.return_value = ["simulation-wallet", "loading..."]
+    subject._alipay_pay_now_submitted = blocked == "clicked"
+    subject._alipay_success_pending = blocked == "pending-success"
+    if blocked in ("unknown-url", "other-site"):
+        package = "com.android.chrome"
+        value = "simulation-wallet" if blocked == "unknown-url" else "https://example.invalid/?code=offline"
+        subject.client.driver.current_package = package
+        subject.client.driver.page_source = (
+            f'<hierarchy><node package="{package}" resource-id="{package}:id/url_bar" '
+            f'text={quoteattr(value)} /></hierarchy>')
+    adb = Mock()
+    monkeypatch.setattr(shared.subprocess, "run", adb)
+    with pytest.raises(shared.AlipayPageStuckError):
+        subject._reopen_stuck_alipay_page("blocked")
+    adb.assert_not_called()
+    subject.client.click.assert_not_called()
 
 
 @pytest.mark.parametrize("change", ["amount", "order", "low_amount", "low_button", "bounds", "mask", "panel", "success"])
@@ -190,11 +303,9 @@ def test_changed_page_after_first_snapshot_does_not_click(monkeypatch, subject, 
     subject.client.driver.back.assert_not_called()
 
 
-@pytest.mark.parametrize("change", ["prepaid", "unbound", "no_amount", "alert", "webview", "address", "context"])
+@pytest.mark.parametrize("change", ["unbound", "no_amount", "alert", "webview", "address", "context"])
 def test_missing_binding_or_native_guard_never_reads_visual(monkeypatch, subject, change):
-    if change == "prepaid":
-        subject.CAR_TYPE = "charter"
-    elif change == "unbound":
+    if change == "unbound":
         subject._api_bound_order_no = None
     elif change == "no_amount":
         subject._alipay_expected_amount = None
@@ -327,3 +438,71 @@ def test_overlay_closes_to_success_page_no_payment_click(monkeypatch, subject):
     subject.client.driver.back.assert_not_called()
     assert subject._alipay_success_pending is True
     assert subject._alipay_pay_now_submitted is False
+
+
+@pytest.fixture
+def prepaid_subject(subject):
+    """预付场景：订单号尚未由API绑定，只有页面唯一订单号可用。"""
+    subject.CAR_TYPE = "online"
+    subject.current_order_no = None
+    subject._api_bound_order_no = None
+    subject._postpaid_submission_started = False
+    subject._prepayment_submission_started = True
+    subject.driver_api = SimpleNamespace(order_no=None, get_trip_detail=Mock())
+    return subject
+
+
+def test_prepaid_binds_single_page_order_no_and_pays(monkeypatch, prepaid_subject):
+    capture = Mock(side_effect=[snapshot(), snapshot()])
+    monkeypatch.setattr(visual, "read_snapshot", capture)
+    assert prepaid_subject._android_visual_alipay_pay_now("prepaid", 90) is True
+    prepaid_subject.client.click.assert_called_once_with(525, 1190)
+    prepaid_subject.client.driver.back.assert_not_called()
+
+
+def test_prepaid_rejects_page_with_multiple_order_numbers(monkeypatch, prepaid_subject):
+    page = snapshot()
+    page["observations"].append(observation("26C6S49WECQ2", x=0.55, y=0.2))
+    monkeypatch.setattr(visual, "read_snapshot", Mock(return_value=page))
+    assert prepaid_subject._android_visual_alipay_pay_now("prepaid multi", 90) is False
+    prepaid_subject.client.click.assert_not_called()
+
+
+def test_prepaid_rejects_page_without_any_order_number(monkeypatch, prepaid_subject):
+    page = snapshot()
+    page["observations"] = [item for item in page["observations"] if item["text"] != ORDER]
+    monkeypatch.setattr(visual, "read_snapshot", Mock(return_value=page))
+    assert prepaid_subject._android_visual_alipay_pay_now("prepaid none", 90) is False
+    prepaid_subject.client.click.assert_not_called()
+
+
+def test_prepaid_rejects_order_completed_before_run(monkeypatch, prepaid_subject):
+    prepaid_subject._completed_orders_before_run = {ORDER}
+    monkeypatch.setattr(visual, "read_snapshot", Mock(return_value=snapshot()))
+    assert prepaid_subject._android_visual_alipay_pay_now("prepaid old", 90) is False
+    prepaid_subject.client.click.assert_not_called()
+
+
+def test_prepaid_rejects_order_without_letters_or_digits(monkeypatch, prepaid_subject):
+    page = snapshot()
+    page["observations"][2]["text"] = "ABCDEFGHIJKL"
+    monkeypatch.setattr(visual, "read_snapshot", Mock(return_value=page))
+    assert prepaid_subject._android_visual_alipay_pay_now("prepaid invalid", 90) is False
+    prepaid_subject.client.click.assert_not_called()
+
+
+def test_prepaid_dismisses_overlay_then_pays_on_page_order(monkeypatch, prepaid_subject):
+    capture = Mock(side_effect=[snapshot(overlay=True, shaded=True), snapshot(overlay=True, shaded=True),
+                               snapshot(), snapshot()])
+    monkeypatch.setattr(visual, "read_snapshot", capture)
+    assert prepaid_subject._android_wait_and_click_alipay_pay_now("prepaid overlay") is None
+    assert [call.args for call in prepaid_subject.client.click.call_args_list] == [(225, 650), (525, 1190)]
+    assert prepaid_subject._alipay_pay_now_submitted is True
+
+
+def test_prepaid_page_order_still_must_match_amount_and_labels(monkeypatch, prepaid_subject):
+    page = snapshot()
+    page["observations"][4]["text"] = "HKD 6.00"
+    monkeypatch.setattr(visual, "read_snapshot", Mock(return_value=page))
+    assert prepaid_subject._android_visual_alipay_pay_now("prepaid amount", 90) is False
+    prepaid_subject.client.click.assert_not_called()
