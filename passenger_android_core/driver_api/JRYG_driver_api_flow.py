@@ -184,6 +184,8 @@ class DriverApiFlow:
         if self.car_id < 0 or self.biz_type not in (1, 2):
             raise ValueError("出车车辆ID不得为负，业务类型只能为1（的士）或2（网约车）")
         self.session = requests.Session()
+        # 港版 test 环境为公网直连，禁用系统代理避免 macOS 代理(7890)导致超时
+        self.session.trust_env = False
         self._socket = None
         self.location_latitude = DRIVER_LATITUDE
         self.location_longitude = DRIVER_LONGITUDE
@@ -239,7 +241,11 @@ class DriverApiFlow:
         return data
 
     def _post(self, uri, body, timeout=DEFAULT_TIMEOUT):
-        """发送 POST 表单请求（带签名）。"""
+        """发送 POST 表单请求（带签名）。
+
+        非验证码接口遇到连接断开（RemoteDisconnected/ConnectionError）时
+        自动重试最多2次，间隔1秒，避免长时间运行后服务端偶发断连。
+        """
         def _do():
             url = f"{self.base_url}{uri}"
             sign_params = dict(body)
@@ -262,10 +268,10 @@ class DriverApiFlow:
             return self._parse_response(resp)
         if uri in (PATH_ORDER_GRAB, PATH_SEND_CODE, PATH_SMS_CODE_LOGIN):
             return _do()
-        return self._with_token_retry(_do)
+        return self._with_conn_retry(_do)
 
     def _get(self, uri, query_params=None, timeout=DEFAULT_TIMEOUT):
-        """发送 GET 请求（带签名）。"""
+        """发送 GET 请求（带签名），连接断开时自动重试。"""
         def _do():
             url = f"{self.base_url}{uri}"
             sign_params = dict(query_params or {})
@@ -282,18 +288,30 @@ class DriverApiFlow:
                 raise RuntimeError(f"无法连接 {self.base_url}: {e}") from e
             logger.info("【司机接口】响应 status=%d", resp.status_code)
             return self._parse_response(resp)
-        return self._with_token_retry(_do)
+        return self._with_conn_retry(_do)
 
-    def _with_token_retry(self, action):
-        """执行请求，遇到 10301 Token无效时自动重新登录一次后重试。"""
-        try:
-            return action()
-        except RuntimeError as exc:
-            if "10301" in str(exc):
-                logger.warning("【司机接口】返回 Token无效，重新登录后重试")
-                self.login(self.mobile, self.code)
+    def _with_conn_retry(self, action):
+        """连接断开时重试最多2次（间隔1秒），Token无效时重新登录后重试。"""
+        max_retries = 2
+        for attempt in range(max_retries + 1):
+            try:
                 return action()
-            raise
+            except RuntimeError as exc:
+                msg = str(exc)
+                if "10301" in msg and attempt == 0:
+                    logger.warning("【司机接口】返回 Token无效，重新登录后重试")
+                    self.login(self.mobile, self.code)
+                    continue
+                # 连接断开类错误自动重试
+                if any(kw in msg for kw in ("RemoteDisconnected", "ConnectionAborted",
+                                            "ConnectionReset", "无法连接")):
+                    if attempt < max_retries:
+                        logger.warning("【司机接口】连接断开，%d秒后重试(%d/%d): %s",
+                                       1, attempt + 1, max_retries, msg[:120])
+                        time.sleep(1)
+                        continue
+                raise
+        raise RuntimeError("连接重试耗尽")
 
     def _parse_response(self, resp):
         """解析 HTTP 响应为 JSON 并校验业务码。"""

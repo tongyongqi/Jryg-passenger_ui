@@ -14,11 +14,11 @@
     <key>WorkingDirectory</key>
     <string>/Users/tongyongqi/Desktop/codebuddy-daima/JRYG_Passenger_UI_HK-android_副本</string>
 
-    <!-- 定时：每天 05:00 执行一次 -->
+    <!-- 定时：每天 01:00 执行一次 -->
     <key>StartCalendarInterval</key>
     <dict>
         <key>Hour</key>
-        <integer>5</integer>
+        <integer>1</integer>
         <key>Minute</key>
         <integer>0</integer>
     </dict>

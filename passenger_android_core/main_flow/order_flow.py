@@ -758,6 +758,13 @@ class TestOrderBase(AndroidBase):
         page_texts = self._android_get_all_texts(self.client)
         logger.info(f"【{tag}】预清理: 当前页面文本: {page_texts[:200]}")
 
+        # 情况 0：检测到 bill_pending（司机未确认账单）的订单详情页
+        # 通过司机 API 确认账单，让订单流转到 unpaid/completed，再回首页
+        bill_pending_keywords = ("確認賬單中", "确认账单中", "等待司機確認賬單", "等待司机确认账单")
+        if any(any(kw in t for kw in bill_pending_keywords) for t in page_texts):
+            logger.info(f"【{tag}】预清理: 检测到司机未确认账单的遗留订单，尝试司机API确认账单")
+            self._cleanup_bill_pending_order(tag)
+
         # 情况 1：等待接单页 → 不取消，回首页（后续通过司机端完成）
         if any("取消訂單" in t for t in page_texts):
             logger.info(f"【{tag}】预清理: 检测到进行中订单，不取消，回首页")
@@ -795,6 +802,79 @@ class TestOrderBase(AndroidBase):
 
         self.client.home()
         time.sleep(2)
+
+    def _cleanup_bill_pending_order(self, tag):
+        """通过司机API确认遗留的bill_pending订单账单，让订单流转到unpaid/completed。
+
+        当乘客端停留在"司机确认账单中"的订单详情页时，说明司机行程已结束
+        但未确认账单（通常因网络断连等异常导致）。此方法：
+        1. 从乘客UI提取订单号
+        2. 司机API查询订单状态确认是bill_pending
+        3. 调用submit_bill确认账单
+        4. 等待订单变为unpaid/completed
+        """
+        import re as _re
+        from passenger_android_core.driver_api.JRYG_driver_api_flow import DriverApiFlow
+        from passenger_android_core.JRYG_driver_ui import visible_nodes, node_text
+
+        # 从UI提取订单号
+        root = self._passenger_root()
+        nodes = visible_nodes(root)
+        order_labels = [node_text(node) for node in nodes
+                        if node.get("resource-id", "").split("/")[-1] == "tv_order_no"]
+        orders = {match for text in order_labels
+                  for match in _re.findall(r"\b[A-Z0-9]{12}\b", text)
+                  if any(c.isdigit() for c in match) and any(c.isalpha() for c in match)}
+        if not orders:
+            logger.warning(f"【{tag}】bill_pending清理: 未从UI提取到订单号，尝试司机API查询当前服务订单")
+            # 通过司机API获取当前服务订单
+            api = self._driver_api_login(tag)
+            try:
+                serving = api.get_order_list()
+                order_no = (serving.get("data") or {}).get("order_no") or (serving.get("data") or {}).get("orderNo")
+            except Exception:
+                order_no = None
+            if not order_no:
+                logger.warning(f"【{tag}】bill_pending清理: 司机API也未获取到服务订单，跳过")
+                return
+            orders = {order_no}
+
+        order_no = orders.pop()
+        logger.info(f"【{tag}】bill_pending清理: 遗留订单 {order_no}，尝试司机API确认账单")
+
+        api = self._driver_api_login(tag)
+        api.order_no = order_no
+        try:
+            status = api.get_order_status(order_no)
+            current = status.get("status")
+            logger.info(f"【{tag}】bill_pending清理: 订单 {order_no} 当前阶段={current}")
+            if current == "bill_pending":
+                # 确认账单
+                result = api.submit_bill(order_no, fare=None, surcharge=None)
+                if result.get("code") != 10000:
+                    logger.error(f"【{tag}】bill_pending清理: 确认账单未返回业务成功: {result}")
+                    return
+                logger.info(f"【{tag}】bill_pending清理: 账单已确认，等待订单变为unpaid/completed")
+                # 等待状态变化
+                deadline = time.monotonic() + 30
+                while time.monotonic() < deadline:
+                    trip = api.get_trip_detail(order_no)
+                    if trip.get("order_status") == 8:
+                        pay = trip.get("pay_status")
+                        logger.info(f"【{tag}】bill_pending清理: 订单已结束 pay_status={pay}")
+                        break
+                    time.sleep(1)
+                # 回首页
+                self.client.home()
+                time.sleep(1)
+                self.client.session(E.PASSENGER_BUNDLE_ID)
+                time.sleep(3)
+            elif current in ("unpaid", "completed"):
+                logger.info(f"【{tag}】bill_pending清理: 订单已是 {current}，无需确认账单")
+            else:
+                logger.warning(f"【{tag}】bill_pending清理: 订单阶段={current} 非bill_pending，跳过")
+        except Exception as exc:
+            logger.warning(f"【{tag}】bill_pending清理: 司机API确认账单失败: {exc}，继续后续清理")
 
     # ==================== 司机端辅助方法 ====================
 

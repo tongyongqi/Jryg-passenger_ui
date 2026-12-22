@@ -237,6 +237,19 @@ class HKAndroidPaymentMixin:
         loading_since = None
         logger.info(f"【{tag}】等待Alipay HK支付页加载，最多{wait_seconds}秒，不重复确认支付")
         while time.monotonic() < deadline:
+            # 每轮先检测并关闭 vivo USB 连接弹窗，避免弹窗遮挡支付页导致超时
+            try:
+                udid = (getattr(self, "android_settings", None) or
+                        getattr(self, "order_settings", None) or {})
+                if isinstance(udid, dict):
+                    udid = (udid.get("device") or {}).get("udid", "")
+                if udid:
+                    from .JRYG_android_device_guard import dismiss_usb_dialog
+                    if dismiss_usb_dialog(udid):
+                        logger.info("【%s】[USB弹窗] 支付等待期间检测到 USB 弹窗并已关闭，继续等待 Pay Now", tag)
+                        loading_since = None
+            except Exception:
+                pass
             self._android_alipay_payment_page_left(tag)
             result = self._android_alipay_result(tag, deadline)
             if result[0] in ("success", "pending_success"):

@@ -163,7 +163,10 @@ class AndroidUIBase:
         """
         self._ensure_devices_awake()
         directory = BASE_DIR / "screenshots"
-        directory.mkdir(exist_ok=True)
+        try:
+            directory.mkdir(exist_ok=True)
+        except FileExistsError:
+            pass
         self.client.screenshot(str(directory / name))
 
     def _wait(self, predicate, message, timeout=30):

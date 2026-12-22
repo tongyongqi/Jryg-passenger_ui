@@ -802,8 +802,15 @@ class AndroidOrderMixin(AndroidPassengerMixin, AndroidPaymentMixin, AndroidUIBas
 
     def _ui_cleanup_ongoing_order(self, tag):
         """UI清理进行中订单，返回 ongoing_order 或 None。"""
-        # 仅在页面确实显示登录页特征时才执行登录
+        # 检测 bill_pending（司机未确认账单）的订单详情页，先通过司机API确认账单
         texts = self._android_get_all_texts(self.client)
+        bill_pending_keywords = ("確認賬單中", "确认账单中", "等待司機確認賬單", "等待司机确认账单")
+        if any(any(kw in t for kw in bill_pending_keywords) for t in texts):
+            LOG.info("【%s】检测到司机未确认账单的遗留订单，尝试司机API确认账单", tag)
+            self._cleanup_bill_pending_order(tag)
+            texts = self._android_get_all_texts(self.client)
+
+        # 仅在页面确实显示登录页特征时才执行登录
         login_keywords = ("登錄", "登录", "手機號", "手机号", "獲取驗證碼", "获取验证码",
                           "請輸入手機號", "请输入手机号", "Login", "login")
         is_login_page = any(any(kw in t for kw in login_keywords) for t in texts)

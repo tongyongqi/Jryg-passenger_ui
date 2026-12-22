@@ -27,6 +27,130 @@ RESUMABLE_PACKAGES = {
     "com.sunlightmobility.driver",
 }
 
+# vivo USB 连接方式选择弹窗的包名
+USB_DIALOG_PACKAGES = {
+    "com.vivo.frameworkui",
+}
+
+# USB 弹窗"取消"按钮文案（vivo OriginOS）
+USB_DIALOG_CANCEL_TEXTS = ("取消",)
+
+
+def dismiss_usb_dialog(udid):
+    """检测并关闭 vivo USB 连接方式选择弹窗。
+
+    vivo 手机（如 V2303A）在 USB 插入/充电切换时会弹出
+    "USB 已连接"弹窗（VivoUsbDialog），覆盖在 App 上层，
+    导致 Appium 无法识别登录页或操作 App。
+
+    通过 dumpsys window 检测 mCurrentFocus 是否为 USB 弹窗，
+    如果是则通过 uiautomator dump 定位"取消"按钮坐标并点击关闭。
+
+    :param udid: Android 设备 UDID
+    :return: True 表示关闭了弹窗，False 表示无弹窗
+    """
+    if not _adb_device_connected(udid):
+        return False
+    try:
+        output = _adb_shell(udid, "dumpsys", "window", timeout=10)
+    except DeviceUnlockError:
+        return False
+    # 检测 mCurrentFocus 是否包含 USB 弹窗
+    has_usb_dialog = False
+    for line in output.splitlines():
+        line = line.strip()
+        if "mCurrentFocus" in line and any(
+            pkg in line for pkg in USB_DIALOG_PACKAGES
+        ):
+            has_usb_dialog = True
+            break
+    if not has_usb_dialog:
+        return False
+    LOG.info("[USB弹窗] 检测到 vivo USB 连接方式弹窗，尝试自动关闭")
+    # 通过 uiautomator dump 定位"取消"按钮坐标
+    try:
+        _adb_shell(udid, "uiautomator", "dump", "/sdcard/_usb_dialog.xml", timeout=10)
+        xml = _adb_shell(udid, "cat", "/sdcard/_usb_dialog.xml", timeout=10)
+    except DeviceUnlockError:
+        LOG.warning("[USB弹窗] UI dump 失败，尝试直接按返回键关闭")
+        try:
+            _adb_shell(udid, "input", "keyevent", "4", timeout=5)
+            time.sleep(1)
+        except DeviceUnlockError:
+            pass
+        return False
+    # 解析 XML 找"取消"按钮的 bounds
+    import xml.etree.ElementTree as ET
+    import re
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError:
+        LOG.warning("[USB弹窗] UI dump XML 解析失败，尝试按返回键关闭")
+        try:
+            _adb_shell(udid, "input", "keyevent", "4", timeout=5)
+            time.sleep(1)
+        except DeviceUnlockError:
+            pass
+        return False
+    cancel_node = None
+    for node in root.iter("node"):
+        text = (node.get("text") or "").strip()
+        desc = (node.get("content-desc") or "").strip()
+        if text in USB_DIALOG_CANCEL_TEXTS or desc.startswith("取消"):
+            # 优先选择 Button 类型的节点
+            if "Button" in (node.get("class") or ""):
+                cancel_node = node
+                break
+            if cancel_node is None:
+                cancel_node = node
+    if cancel_node is None:
+        LOG.warning("[USB弹窗] 未找到取消按钮，尝试按返回键关闭")
+        try:
+            _adb_shell(udid, "input", "keyevent", "4", timeout=5)
+            time.sleep(1)
+        except DeviceUnlockError:
+            pass
+        return False
+    # 提取 bounds 并点击中心
+    bounds_str = cancel_node.get("bounds", "")
+    match = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", bounds_str)
+    if not match:
+        LOG.warning("[USB弹窗] 取消按钮坐标解析失败，尝试按返回键关闭")
+        try:
+            _adb_shell(udid, "input", "keyevent", "4", timeout=5)
+            time.sleep(1)
+        except DeviceUnlockError:
+            pass
+        return False
+    x1, y1, x2, y2 = int(match.group(1)), int(match.group(2)), int(match.group(3)), int(match.group(4))
+    cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+    try:
+        _adb_shell(udid, "input", "tap", str(cx), str(cy), timeout=5)
+    except DeviceUnlockError:
+        LOG.warning("[USB弹窗] 点击取消按钮失败")
+        return False
+    time.sleep(1)
+    # 验证弹窗是否已关闭
+    try:
+        output2 = _adb_shell(udid, "dumpsys", "window", timeout=10)
+        still_has = any(
+            pkg in line for line in output2.splitlines()
+            if "mCurrentFocus" in line
+            for pkg in USB_DIALOG_PACKAGES
+        )
+    except DeviceUnlockError:
+        still_has = False
+    if still_has:
+        LOG.warning("[USB弹窗] 点击取消后弹窗仍存在，尝试按返回键关闭")
+        try:
+            _adb_shell(udid, "input", "keyevent", "4", timeout=5)
+            time.sleep(1)
+        except DeviceUnlockError:
+            pass
+        return False
+    LOG.info("[USB弹窗] USB 连接弹窗已关闭")
+    return True
+
 
 def _adb_shell(udid, *args, timeout=10):
     """执行 adb shell 命令，返回 stdout 文本；失败抛异常。"""
@@ -110,7 +234,10 @@ def wake_screen(udid):
 
     如果屏幕已点亮则不重复发送；
     如果屏幕熄灭则发送一次电源键唤醒，不输入锁屏密码。
+    唤醒后检测并关闭可能出现的 USB 连接弹窗。
     """
+    # 无论是否需要唤醒，都先检测 USB 弹窗（定时任务中途也可能弹出）
+    dismiss_usb_dialog(udid)
     if is_screen_on(udid):
         return False
     LOG.info("[熄屏检查] Android 设备已熄屏，发送 KEYCODE_POWER 唤醒，不输入密码")
@@ -118,6 +245,8 @@ def wake_screen(udid):
     time.sleep(2)
     # 唤醒后再次检查
     if is_screen_on(udid):
+        # 唤醒后可能弹出 USB 弹窗
+        dismiss_usb_dialog(udid)
         LOG.info("[熄屏检查] Android 设备已唤醒，继续执行")
         return True
     # 可能需要上滑解锁（防锁屏壁纸页）
@@ -157,7 +286,8 @@ def ensure_unlocked(udid, *, deadline=None):
     deadline = min(deadline, time.monotonic() + 30)
 
     if is_screen_on(udid):
-        # 屏幕已亮，无需唤醒，静默返回
+        # 屏幕已亮，检测 USB 弹窗后静默返回
+        dismiss_usb_dialog(udid)
         return False
 
     while time.monotonic() < deadline:

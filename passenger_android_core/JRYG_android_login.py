@@ -167,7 +167,9 @@ class AndroidLoginMixin:
             return "terminal_cancelled"
         if any(any(keyword in text for keyword in ("確認支付", "确认支付", "費用明細", "费用明细",
                                                    "取消訂單", "取消订单", "未完成訂單", "未完成订单",
-                                                   "Verify & Proceed", "Pay Now")) for text in texts):
+                                                   "Verify & Proceed", "Pay Now",
+                                                   "確認賬單中", "确认账单中",
+                                                   "等待司機確認賬單", "等待司机确认账单")) for text in texts):
             return "business"
         if ("我的行程" in texts or "我的行程" in " ".join(texts)) and any(
                 label in texts for label in ("聯繫客服", "联系客服", "《私隱政策》", "私隱政策")):
@@ -185,6 +187,8 @@ class AndroidLoginMixin:
             return "home"
         if any("取消次數已達上限" in text or "取消次数已达上限" in text for text in texts):
             return "cancel_limit_dialog"
+        if texts.intersection(("安全專線", "安全专线", "安全中心")) and "返回" in texts:
+            return "safety_hotline"
         if texts.intersection(self.LOGIN_LABELS):
             return "mine_unlogged"
         return "unknown"
@@ -303,9 +307,23 @@ class AndroidLoginMixin:
                     self._login_startup_action(page, root)
             elif page in ("permission_unknown", "obstruction"):
                 raise RuntimeError("安卓启动存在未识别权限或遮挡，停止自动流转")
-            elif page != "unknown":
+            elif page == "unknown":
+                # 检测 USB 连接弹窗
+                visible_texts = [n.get("text") or n.get("content-desc") or ""
+                                 for n in self._login_visible(root)
+                                 if (n.get("text") or n.get("content-desc") or "").strip()]
+                if any("USB" in v for v in visible_texts):
+                    udid = (self.order_settings.get("device") or {}).get("udid", "")
+                    if udid:
+                        try:
+                            from .JRYG_android_device_guard import dismiss_usb_dialog
+                            if dismiss_usb_dialog(udid):
+                                continue
+                        except Exception:
+                            pass
+                time.sleep(0.5)
+            else:
                 return page
-            time.sleep(0.5)
         raise TimeoutError("安卓启动页面未就绪，未执行登录或订单操作")
 
     def _login_credentials(self):
@@ -535,8 +553,22 @@ class AndroidLoginMixin:
                 visible = [n.get("text") or n.get("content-desc") or ""
                            for n in self._login_visible(root)
                            if (n.get("text") or n.get("content-desc") or "").strip()]
+                try:
+                    current_pkg = self.client.driver.current_package
+                except Exception:
+                    current_pkg = "unknown"
                 logger.info("【%s】登录页状态=unknown，可见文本=%s，package=%s",
-                            tag, visible[:10], package)
+                            tag, visible[:10], current_pkg)
+                # 检测 USB 连接弹窗（vivo VivoUsbDialog），特征文本包含"USB 已连接"
+                if any("USB" in v for v in visible) and current_pkg == "com.sunlightmobility.client":
+                    udid = (self.order_settings.get("device") or {}).get("udid", "")
+                    if udid:
+                        try:
+                            from .JRYG_android_device_guard import dismiss_usb_dialog
+                            if dismiss_usb_dialog(udid):
+                                continue
+                        except Exception:
+                            pass
                 time.sleep(0.5)
                 continue
             if key in acted:
@@ -545,6 +577,9 @@ class AndroidLoginMixin:
             acted.add(key)
             if page in ("privacy", "permission_intro", "permission", "guide", "advertisement"):
                 self._login_startup_action(page, root)
+            elif page == "safety_hotline":
+                back = self._login_find(root, texts=("返回",))
+                self._login_native(root, back).click()
             elif page == "address_search":
                 self._login_native(root, self._login_find(root, ids=("back",))).click()
             elif page == "home":
