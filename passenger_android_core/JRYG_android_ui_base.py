@@ -80,6 +80,12 @@ class AndroidBase:
             page_texts = self._android_get_all_texts(self.client)
             logger.info(f"  [{tag} {wait_sec*2}s] 页面文本: {page_texts[:200]}")
 
+            # 下单请求网络抖动会弹出「網絡信號異常」，遮挡页面且不推进下单状态，先关闭
+            if any(any(kw in text for kw in E.NETWORK_ERROR_KEYWORDS) for text in page_texts):
+                logger.warning(f"  [{tag} {wait_sec*2}s] 检测到网络异常弹窗，关闭后继续等待下单结果")
+                self._android_dismiss_network_error(tag=tag)
+                continue
+
             if any(kw in text for text in page_texts for kw in E.PAYMENT_UNCONFIRMED_KEYWORDS):
                 logger.warning("【%s】付款记录或退款结果待核对，禁止重新下单付款", tag)
                 return "payment_unconfirmed"

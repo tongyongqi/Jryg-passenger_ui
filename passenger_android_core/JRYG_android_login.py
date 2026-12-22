@@ -321,6 +321,16 @@ class AndroidLoginMixin:
                                 continue
                         except Exception:
                             pass
+                        # dismiss_usb_dialog 返回 False（mCurrentFocus 不匹配 USB 弹窗包名），
+                        # 但页面文本确实包含 USB 弹窗，直接用返回键关闭
+                        import subprocess as _sp
+                        try:
+                            _sp.run(["adb", "-s", udid, "shell", "input", "keyevent", "4"],
+                                    capture_output=True, timeout=5)
+                            time.sleep(1)
+                            continue
+                        except Exception:
+                            pass
                 time.sleep(0.5)
             else:
                 return page
@@ -567,6 +577,16 @@ class AndroidLoginMixin:
                             from .JRYG_android_device_guard import dismiss_usb_dialog
                             if dismiss_usb_dialog(udid):
                                 continue
+                        except Exception:
+                            pass
+                        # dismiss_usb_dialog 返回 False（mCurrentFocus 不匹配 USB 弹窗包名），
+                        # 但页面文本确实包含 USB 弹窗，直接用返回键关闭
+                        import subprocess as _sp
+                        try:
+                            _sp.run(["adb", "-s", udid, "shell", "input", "keyevent", "4"],
+                                    capture_output=True, timeout=5)
+                            time.sleep(1)
+                            continue
                         except Exception:
                             pass
                 time.sleep(0.5)

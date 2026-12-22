@@ -116,7 +116,7 @@ HANDLE_OFFLINE = "0"
 
 AREA_CODE = "+852"
 
-DEFAULT_TIMEOUT = 15
+DEFAULT_TIMEOUT = 30
 POLLING_INTERVAL = 2
 POLLING_MAX_WAIT = 90
 
@@ -258,7 +258,7 @@ class DriverApiFlow:
             logger.info("【司机接口】POST %s", uri)
             try:
                 resp = self.session.post(url, data=final_body, headers=headers, timeout=timeout)
-            except requests.exceptions.ConnectionError as e:
+            except (requests.exceptions.ConnectionError, requests.exceptions.ReadTimeout) as e:
                 raise RuntimeError(f"无法连接 {self.base_url}: {e}") from e
             logger.info("【司机接口】响应 status=%d", resp.status_code)
             if uri in (PATH_SEND_CODE, PATH_SMS_CODE_LOGIN):
@@ -284,7 +284,7 @@ class DriverApiFlow:
             logger.info("【司机接口】GET %s | params=%s | sign=%s", uri, query_params, sign)
             try:
                 resp = self.session.get(url, params=send_params, headers=headers, timeout=timeout)
-            except requests.exceptions.ConnectionError as e:
+            except (requests.exceptions.ConnectionError, requests.exceptions.ReadTimeout) as e:
                 raise RuntimeError(f"无法连接 {self.base_url}: {e}") from e
             logger.info("【司机接口】响应 status=%d", resp.status_code)
             return self._parse_response(resp)

@@ -690,12 +690,26 @@ class AndroidPassengerMixin(AndroidLoginMixin):
             self._click_text(["確認選擇"], exact=True)
 
     def _android_click_confirm_call(self, tag):
-        """只点击一次确认呼叫，后续登录、预付或下单结果由订单编排处理。"""
-        self._click_text(["確認呼叫"], exact=True)
+        """只点击一次确认呼叫，后续登录、预付或下单结果由订单编排处理。
+
+        「確認呼叫」不可见时先尝试关闭「網絡信號異常」弹窗再重试一次，
+        避免取价请求网络抖动导致的弹窗遮挡使整单失败。
+        """
+        try:
+            self._click_text(["確認呼叫"], exact=True)
+        except RuntimeError:
+            if not self._android_dismiss_network_error(tag=tag):
+                raise
+            self._click_text(["確認呼叫"], exact=True)
 
     def _android_click_confirm_pay(self, tag):
         """预付收银台只点击一次确认支付并呼叫，不等同于行程结束后付款。"""
-        self._click_text(["確認支付並呼叫"])
+        try:
+            self._click_text(["確認支付並呼叫"])
+        except RuntimeError:
+            if not self._android_dismiss_network_error(tag=tag):
+                raise
+            self._click_text(["確認支付並呼叫"])
 
     _android_wait_order_result = AndroidBase._android_wait_order_result
 

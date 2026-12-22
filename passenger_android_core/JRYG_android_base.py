@@ -5,6 +5,7 @@
 """
 
 from pathlib import Path
+import logging
 import time
 import xml.etree.ElementTree as ET
 
@@ -18,6 +19,7 @@ from .JRYG_android_device_guard import (
 from .JRYG_driver_ui import visible_nodes
 
 BASE_DIR = Path(__file__).resolve().parents[1]
+logger = logging.getLogger("JRYG_HK_android")
 
 
 class AndroidUIBase:
@@ -203,6 +205,29 @@ class AndroidUIBase:
         for _ in range(max_rounds):
             if not self._android_click_dialog_button(keywords, wait_after=wait_after):
                 break
+
+    def _android_dismiss_network_error(self, *, tag="", max_rounds=3, wait_after=2):
+        """关闭乘客App的「網絡信號異常」弹窗，返回是否命中并处理。
+
+        该弹窗由App在取价/下单请求网络抖动时弹出，会遮挡「確認呼叫」等按钮，
+        导致控件定位失败。此处只做关闭，不重试已提交的业务动作。
+        """
+        from . import JRYG_android_ui_elements as E
+        for _ in range(max_rounds):
+            texts = self._android_get_all_texts(self.client)
+            if not any(any(kw in text for kw in E.NETWORK_ERROR_KEYWORDS) for text in texts):
+                return False
+            logger.warning(f"【{tag}】检测到网络异常弹窗，点击关闭后继续")
+            if not self._android_click_dialog_button(
+                    E.NETWORK_ERROR_BUTTON_KEYWORDS, tag=tag, wait_after=wait_after):
+                # 找不到确认按钮时尝试点击弹窗主体以外的返回兜底
+                logger.warning(f"【{tag}】网络异常弹窗缺少确认按钮，尝试返回键关闭")
+                try:
+                    self.client.back()
+                except Exception as exc:
+                    logger.warning(f"【{tag}】网络异常弹窗返回键关闭失败: {exc}")
+                time.sleep(wait_after)
+        return True
 
     def _assert_passenger_foreground(self):
         """核对当前包名是配置的乘客App，否则停止以防误触司机或第三方App。"""

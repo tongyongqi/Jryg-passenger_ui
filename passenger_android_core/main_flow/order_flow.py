@@ -348,7 +348,15 @@ class TestOrderBase(AndroidBase):
         if cleanup_result == "ongoing_order":
             cleanup_result = self._clear_waiting_order(tag)
         if cleanup_result == "ongoing_order":
-            self._android_finish_blocking_order(tag)
+            # 先尝试通过司机API把进行中订单流转到终点（到达→确认账单）
+            cleaned = self._cleanup_ongoing_order_via_driver_api(tag)
+            if cleaned:
+                # 司机API已清理成功，尝试正常的完单清理
+                self._android_finish_blocking_order(tag)
+            else:
+                # 司机API无法清理（无服务订单），直接在乘客端取消订单回首页
+                logger.warning(f"【{tag}】司机API无法清理遗留订单，尝试乘客端取消订单回首页")
+                self._force_cancel_ongoing_order_ui(tag)
 
         # ============================================================
         # 阶段 1：UI 下单（乘客进入呼叫中后司机出车接单）
@@ -493,6 +501,8 @@ class TestOrderBase(AndroidBase):
         if getattr(self, "_call_submission_started", False):
             raise RuntimeError("本场景已发起确认呼叫，必须先只读核对订单，禁止重复提交")
         self._call_submission_started = True
+        # 取价/下单网络抖动会弹出「網絡信號異常」，遮挡「確認呼叫」按钮，先关闭再点击
+        self._android_dismiss_network_error(tag=tag)
         self._android_click_confirm_call(tag)
 
     def _submit_prepayment_once(self, tag):
@@ -875,6 +885,133 @@ class TestOrderBase(AndroidBase):
                 logger.warning(f"【{tag}】bill_pending清理: 订单阶段={current} 非bill_pending，跳过")
         except Exception as exc:
             logger.warning(f"【{tag}】bill_pending清理: 司机API确认账单失败: {exc}，继续后续清理")
+
+    def _cleanup_ongoing_order_via_driver_api(self, tag):
+        """通过司机API把进行中的遗留订单流转到终点。
+
+        返回 True 表示已成功流转或已是终态，False 表示无法通过司机API清理。
+        """
+        from passenger_android_core.driver_api.JRYG_driver_api_flow import DriverApiFlow
+        from passenger_android_core.JRYG_driver_ui import visible_nodes, node_text
+        import re as _re
+
+        # 从UI提取订单号
+        root = self._passenger_root()
+        nodes = visible_nodes(root)
+        order_labels = [node_text(node) for node in nodes
+                        if node.get("resource-id", "").split("/")[-1] == "tv_order_no"]
+        orders = {match for text in order_labels
+                  for match in _re.findall(r"\b[A-Z0-9]{12}\b", text)
+                  if any(c.isdigit() for c in match) and any(c.isalpha() for c in match)}
+        if not orders:
+            logger.warning(f"【{tag}】进行中订单清理: 未从UI提取到订单号，尝试司机API查询")
+            api = self._driver_api_login(tag)
+            try:
+                serving = api.get_order_list()
+                order_no = (serving.get("data") or {}).get("order_no") or (serving.get("data") or {}).get("orderNo")
+            except Exception:
+                order_no = None
+            if not order_no:
+                logger.warning(f"【{tag}】进行中订单清理: 司机API未获取到服务订单")
+                return False
+            orders = {order_no}
+
+        order_no = orders.pop()
+        logger.info(f"【{tag}】进行中订单清理: 遗留订单 {order_no}，尝试司机API流转到终点")
+
+        api = self._driver_api_login(tag)
+        api.order_no = order_no
+        try:
+            status = api.get_order_status(order_no)
+            current = status.get("status")
+            logger.info(f"【{tag}】进行中订单清理: 订单 {order_no} 当前阶段={current}")
+
+            if current in ("accepted", "arrived", "in_trip"):
+                # 依次流转到终点
+                if current == "accepted":
+                    logger.info(f"【{tag}】进行中订单清理: 到达上车点")
+                    api.arrive_pickup(order_no)
+                    time.sleep(2)
+                status = api.get_order_status(order_no)
+                if status.get("status") in ("arrived",):
+                    logger.info(f"【{tag}】进行中订单清理: 开始行程")
+                    api.start_trip(order_no)
+                    time.sleep(2)
+                status = api.get_order_status(order_no)
+                if status.get("status") in ("in_trip",):
+                    logger.info(f"【{tag}】进行中订单清理: 到达目的地")
+                    api.arrive_destination(order_no)
+                    time.sleep(2)
+                status = api.get_order_status(order_no)
+                if status.get("status") == "bill_pending":
+                    logger.info(f"【{tag}】进行中订单清理: 确认账单")
+                    api.submit_bill(order_no, fare=None, surcharge=None)
+                    time.sleep(2)
+                # 等待订单变为终态
+                deadline = time.monotonic() + 30
+                while time.monotonic() < deadline:
+                    trip = api.get_trip_detail(order_no)
+                    if trip.get("order_status") == 8:
+                        logger.info(f"【{tag}】进行中订单清理: 订单已结束 pay_status={trip.get('pay_status')}")
+                        break
+                    time.sleep(1)
+                # 回首页
+                self.client.home()
+                time.sleep(1)
+                self.client.session(E.PASSENGER_BUNDLE_ID)
+                time.sleep(3)
+            elif current in ("unpaid", "completed"):
+                logger.info(f"【{tag}】进行中订单清理: 订单已是 {current}，无需流转")
+            elif current == "bill_pending":
+                logger.info(f"【{tag}】进行中订单清理: 订单已是 bill_pending，走bill_pending清理")
+                self._cleanup_bill_pending_order(tag)
+            else:
+                logger.warning(f"【{tag}】进行中订单清理: 订单阶段={current}，无法处理")
+                return False
+            return True
+        except Exception as exc:
+            logger.warning(f"【{tag}】进行中订单清理: 司机API流转失败: {exc}")
+            return False
+
+    def _force_cancel_ongoing_order_ui(self, tag):
+        """当司机API无法清理遗留订单时，在乘客端强制取消订单并回首页。
+
+        适用于UI和API状态不一致的情况（如司机端已超时取消但乘客端仍显示进行中）。
+        """
+        logger.info(f"【{tag}】强制取消: 尝试点击取消訂單")
+        try:
+            texts = self._android_get_all_texts(self.client)
+            if any("取消訂單" in t or "取消订单" in t for t in texts):
+                # 点击取消订单按钮
+                self._android_click_dialog_button(["取消訂單", "取消订单"], tag=tag, wait_after=3)
+                # 可能弹出确认框
+                self._android_click_dialog_button(
+                    ["確定", "确定", "確認", "确认", "好", "OK"], tag=tag, wait_after=3)
+                time.sleep(2)
+                logger.info(f"【{tag}】强制取消: 已点击取消订单")
+            # 回首页
+            self.client.home()
+            time.sleep(1)
+            self.client.session(E.PASSENGER_BUNDLE_ID)
+            time.sleep(3)
+            # 再检查是否还在订单页
+            texts = self._android_get_all_texts(self.client)
+            if any(kw in t for t in texts for kw in ("取消訂單", "取消订单", "確認賬單中", "确认账单中")):
+                logger.warning(f"【{tag}】强制取消: 取消后仍在订单页，再试返回首页")
+                self.client.home()
+                time.sleep(2)
+                self.client.session(E.PASSENGER_BUNDLE_ID)
+                time.sleep(3)
+        except Exception as exc:
+            logger.warning(f"【{tag}】强制取消: 取消订单失败: {exc}，继续执行")
+            # 最后尝试回首页
+            try:
+                self.client.home()
+                time.sleep(2)
+                self.client.session(E.PASSENGER_BUNDLE_ID)
+                time.sleep(3)
+            except Exception:
+                pass
 
     # ==================== 司机端辅助方法 ====================
 

@@ -299,6 +299,38 @@ class HKAndroidPaymentMixin:
         self._android_screenshot("alipay_page_load_timeout.png")
         raise TimeoutError(f"{tag}: 等待Alipay HK Pay Now超时（{wait_seconds}秒），未点击付款")
 
+    def _prepaid_order_confirmed_in_app(self, tag):
+        """预付场景：浏览器跳回乘客App后，用App内"已下单"文案确认支付通道成功。
+
+        Alipay HK 沙箱支付成功会自动跳回商户App并触发下单请求，只有支付通道成功
+        才会出现「正在為您叫車」。页面同时出现支付失败/订单取消文案时不算成功。
+        此处只读页面，不点击任何按钮、不重复提交支付。
+        """
+        from .JRYG_android_ui_elements import (
+            PASSENGER_BUNDLE_ID, PREPAID_ORDER_CONFIRMED_KEYWORDS,
+            ORDER_FAIL_KEYWORDS, PAYMENT_UNCONFIRMED_KEYWORDS,
+        )
+
+        # 仅预付车型适用：后付行程时App停留在费用明细页，不会出现叫车文案
+        if getattr(self, "CAR_TYPE", None) not in ("charter", "online"):
+            return False
+        if not getattr(self, "_prepayment_submission_started", False):
+            return False
+        if self.client.driver.current_package != PASSENGER_BUNDLE_ID:
+            return False
+        try:
+            texts = self._android_get_all_texts(self.client)
+        except Exception:
+            return False
+        if any(kw in text for text in texts for kw in ORDER_FAIL_KEYWORDS):
+            return False
+        if any(kw in text for text in texts for kw in PAYMENT_UNCONFIRMED_KEYWORDS):
+            return False
+        if not any(kw in text for text in texts for kw in PREPAID_ORDER_CONFIRMED_KEYWORDS):
+            return False
+        logger.info("【%s】已跳回乘客App并显示已下单文案，判定Alipay预付支付通道成功；不重复付款", tag)
+        return True
+
     def _android_complete_alipay_payment(self, tag, *, return_home=True):
         """核验支付结果；沙箱卡住时最多重开原链接一次，不重复提交。"""
         self._alipay_next_visual_probe = 0
@@ -340,6 +372,11 @@ class HKAndroidPaymentMixin:
                     self._android_wait_and_close_safari_alert(tag, wait_seconds=min(12, max(0, deadline - time.monotonic())))
                 except TimeoutError:
                     pass
+            # Alipay沙箱支付成功会自动跳回商户App并触发下单，此时页面读不到SUCCESS，
+            # 改用乘客App的"已下单"文案作为支付通道成功证据（仅预付场景）。
+            if self._prepaid_order_confirmed_in_app(tag):
+                result = ("success", "prepaid_app_order")
+                break
             time.sleep(min(2, max(0, deadline - time.monotonic())))
         return_app = getattr(self, "_android_alipay_return_to_app", None)
         if callable(return_app) and return_app(tag) is True:

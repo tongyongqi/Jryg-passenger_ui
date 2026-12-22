@@ -102,6 +102,10 @@ ORDER_FAIL_KEYWORDS = ["未能查閱到付款記錄", "支付失敗", "支付失
                        "系統繁忙", "系统繁忙"]
 ORDER_PROCESSING_KEYWORDS = ["查詢結果中", "正在確認起終點", "處理中"]
 
+# 预付支付后回到乘客App的"已下单"标志（比 ORDER_SUCCESS_KEYWORDS 更严格）
+# Alipay 沙箱支付成功会自动跳回商户App并触发下单，只有支付通道成功才会出现这些文案
+PREPAID_ORDER_CONFIRMED_KEYWORDS = ("正在為您呼叫車輛", "正在為您叫車", "正在为您叫车")
+
 # ==================== 优惠券 ====================
 COUPON_XPATH = ""
 COUPON_POCO_REGEX = ".*優惠券.*|.*优惠券.*|.*优惠.*|.*優惠.*|.*折扣.*"
@@ -120,6 +124,15 @@ NORTH_POINT_EXIT = "A1出入口"
 FALLBACK_END_ADDRESSES = ["銅鑼灣", "中環", "尖沙咀"]
 
 DISTANCE_TOO_CLOSE_KEYWORDS = ["距離太近", "距离太近", "太近", "距离过近", "距離過近"]
+
+# 网络异常弹窗：App 在取价/下单请求网络抖动时弹出，遮挡「確認呼叫」等按钮
+NETWORK_ERROR_KEYWORDS = (
+    "網絡信號異常", "网络信号异常", "網絡異常", "网络异常",
+    "請檢查網絡設置", "请检查网络设置", "重新連接網絡", "重新连接网络",
+)
+
+# 网络异常弹窗的确认按钮
+NETWORK_ERROR_BUTTON_KEYWORDS = ["好的", "好", "OK", "確定", "确定"]
 
 BOOKING_START_ADDRESS = "铜锣湾地铁站"
 BOOKING_END_ADDRESS = "香港大学"
