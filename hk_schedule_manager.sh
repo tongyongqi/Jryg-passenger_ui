@@ -51,7 +51,7 @@ case "${1:-}" in
         ;;
 
     run)
-        echo "[执行] 立即运行六场景（带钉钉通知）"
+        echo "[执行] 立即运行全部真机场景（带钉钉通知）"
         PYTHON="${BASE_DIR}/.venv/bin/python3"
         if [ ! -x "$PYTHON" ]; then
             PYTHON="${BASE_DIR}/.venv/bin/python"
@@ -65,7 +65,7 @@ case "${1:-}" in
         echo "  install    安装或重新加载 macOS launchd 定时任务（每天 10:00）"
         echo "  uninstall  卸载定时任务"
         echo "  status     查看定时任务状态"
-        echo "  run        立即执行一次六场景（带钉钉通知）"
+        echo "  run        立即执行一次全部真机场景（带钉钉通知）"
         echo ""
         echo "钉钉配置："
         echo "  默认读取 macOS 钥匙串中的现有香港自动化机器人"

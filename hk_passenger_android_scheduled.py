@@ -78,8 +78,11 @@ def main(argv=None) -> int:
                 batch_result_path = str(result_file)
 
     if not batch_result_path:
-        print("[钉钉通知] 单用例模式不发送钉钉通知，仅保留本地报告", flush=True)
-        return exit_code
+        if "--batch" not in args and any(arg == "--case" or arg.startswith("--case=") for arg in args):
+            print("[钉钉通知] 单独选择用例，仅保留本地报告", flush=True)
+            return exit_code
+        print("[定时任务] 未找到本次唯一批次报告，请核查收集及执行日志。", flush=True)
+        return exit_code or 1
 
     print(f"[定时任务] 批量结果：{batch_result_path}", flush=True)
     sent = False

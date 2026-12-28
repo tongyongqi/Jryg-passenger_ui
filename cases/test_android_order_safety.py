@@ -1,6 +1,9 @@
 """离线回归：派单关联、旧单门禁和司机业务写请求不重放。"""
 
+import json
+from pathlib import Path
 import subprocess
+from types import SimpleNamespace
 import xml.etree.ElementTree as ET
 from unittest.mock import Mock
 
@@ -213,8 +216,72 @@ def test_auto_assigned_candidate_does_not_send_grab(api, flow):
         flow._driver_api_grab_and_flow("offline", ORDER)
 
 
+@pytest.fixture
+def auto_pickup(api, flow):
+    flow.driver_api = api
+    api._get = Mock(return_value=_poll(assigned=True))
+    api._post = Mock()
+    flow.current_order_no = flow._wait_and_accept_driver_dispatch("offline", None)
+    flow._expected_driver_assignment = Mock(return_value=("test", "JK3652", "A師傅"))
+    flow._passenger_root = Mock(return_value=_root(
+        ("tv_status_name", "包車價的士司機正在趕來接您"), ("tv_driver_name", "A師傅"),
+        ("tv_car_area", "J"), ("tv_car_number", "K3652")))
+    api.get_order_status = Mock(return_value={"order_no": ORDER, "status": "accepted"})
+    return flow
+
+
+def test_auto_pickup_without_visible_number_binds_read_only(auto_pickup):
+    flow = auto_pickup
+    flow._bind_passenger_driver_order(None)
+    assert flow._api_bound_order_no == ORDER
+    flow.driver_api.get_order_status.assert_called_once_with(ORDER)
+    flow.driver_api._post.assert_not_called()
+
+
+@pytest.mark.parametrize("field,value", [("tv_driver_name", "B師傅"), ("tv_driver_name", ""),
+                                          ("tv_car_number", "K3653"), ("tv_status_name", "服務中")])
+def test_auto_pickup_rejects_changed_passenger_page(auto_pickup, field, value):
+    flow = auto_pickup
+    root = flow._passenger_root.return_value
+    root.find(f".//*[@resource-id='{BUNDLE}:id/{field}']").set("label", value)
+    with pytest.raises(RuntimeError, match="同一新订单"):
+        flow._bind_passenger_driver_order(None)
+    assert getattr(flow, "_api_bound_order_no", None) is None
+    flow.driver_api._post.assert_not_called()
+
+
+@pytest.mark.parametrize("blocker", ["old", "grab", "conflict", "invalid", "cancelled"])
+def test_matching_driver_never_overrides_blockers(auto_pickup, blocker):
+    flow = auto_pickup
+    root = flow._passenger_root.return_value
+    if blocker == "old":
+        flow._completed_orders_before_run = {ORDER}
+    elif blocker == "grab":
+        flow.driver_api._grab_submissions.add(ORDER)
+    elif blocker == "cancelled":
+        root.append(_root(("notice", "訂單已取消"))[0])
+    else:
+        root.append(_root(("tv_order_no", OTHER if blocker == "conflict" else "--"))[0])
+    with pytest.raises(RuntimeError):
+        flow._bind_passenger_driver_order(None)
+    assert getattr(flow, "_api_bound_order_no", None) is None
+    flow.driver_api.get_order_status.assert_not_called()
+    flow.driver_api._post.assert_not_called()
+
+
+@pytest.mark.parametrize("number,stage", [(OTHER, "accepted"), (ORDER, "arrived")])
+def test_auto_pickup_rejects_changed_driver_order(auto_pickup, number, stage):
+    flow = auto_pickup
+    flow.driver_api.get_order_status.return_value = {"order_no": number, "status": stage}
+    with pytest.raises(RuntimeError):
+        flow._bind_passenger_driver_order(None)
+    assert getattr(flow, "_api_bound_order_no", None) is None
+    flow.driver_api._post.assert_not_called()
+
+
 @pytest.mark.parametrize("native,prepaid,ok", [(ORDER, None, True), (None, ORDER, True),
-                                                (None, None, False), (OTHER, ORDER, False)])
+                                                (None, None, False), (OTHER, ORDER, False),
+                                                (ORDER, OTHER, False)])
 def test_dual_binding_requires_passenger_order_evidence(api, flow, native, prepaid, ok):
     flow.driver_api = api
     api.order_no = flow.current_order_no = ORDER
@@ -374,3 +441,60 @@ def test_prepay_visual_links_expected_order_but_does_not_bind_driver(monkeypatch
     assert subject._prepaid_expected_order_no == ORDER
     assert subject.current_order_no is None
     subject.client.click.assert_called_once()
+
+
+@pytest.mark.parametrize("phases,passed", [
+    (("setup", "call", "teardown"), True), (("setup", "teardown"), False),
+    (("setup", "call"), False), ((), False),
+])
+def test_batch_requires_complete_pytest_execution(phases, passed):
+    from passenger_android_core.JRYG_run_main_android import CompletedOrderGate
+    from passenger_android_core.JRYG_scenarios import CASE_DIR
+
+    gate = CompletedOrderGate(CASE_DIR / "JRYG_test_android_new.py::TestNew::test_feature")
+    for phase in phases:
+        gate.pytest_runtest_logreport(SimpleNamespace(nodeid=gate.nodeid, when=phase, passed=True))
+    assert gate.passed is passed
+
+
+@pytest.mark.parametrize("issue,statuses", [
+    (None, ["passed", "passed", "passed"]),
+    ("missing_order", ["failed", "not_run", "not_run"]),
+    ("duplicate_order", ["passed", "failed", "not_run"]),
+    ("wrong_ui_node", ["passed", "passed", "failed"]),
+])
+def test_mixed_batch_requires_only_orders_to_have_payment_evidence(tmp_path, monkeypatch, issue, statuses):
+    from passenger_android_core import JRYG_run_main_android as runner
+    from passenger_android_core import JRYG_scenarios as scenarios
+    from passenger_android_core.JRYG_dingtalk_notify import _format_markdown
+
+    monkeypatch.setattr(runner.time, "sleep", Mock())
+    monkeypatch.delenv("HK_DRIVER_UI_STOP_AFTER", raising=False)
+    ui = "cases/main_flow_cases/JRYG_test_android_new.py::TestNew::test_feature"
+    orders = [f"cases/main_flow_cases/JRYG_test_android_{kind}_order.py::TestRide::test_order_flow"
+              for kind in ("charter", "meter")]
+    monkeypatch.setattr(scenarios, "_collect", lambda: [(node, None) for node in [ui, *orders]])
+    assert scenarios.scenario_nodes(case="test_feature") == [str(scenarios.BASE_DIR / ui)]
+    with pytest.raises(RuntimeError, match="多个场景"):
+        scenarios.scenario_nodes(case="test_order_flow")
+
+    def run_case(case, args):
+        node = str(Path(case).relative_to(scenarios.BASE_DIR))
+        result = {"exit_code": 0, "passed_nodeid": node, "completed_orders": []}
+        if node in orders and issue != "missing_order":
+            number = ORDER if node == orders[0] or issue == "duplicate_order" else OTHER
+            result["completed_orders"].append({"nodeid": node, "order_no": number})
+        if node == ui and issue == "wrong_ui_node":
+            result["passed_nodeid"] = orders[0]
+        Path(args[0].split("=", 1)[1]).write_text(json.dumps(result))
+        return 0
+
+    reports = []
+    nodes = runner.batch_order(scenarios.scenario_nodes())
+    assert nodes == [str(scenarios.BASE_DIR / node) for node in [*orders, ui]]
+    code = runner.run_batch(nodes, [], run_case=run_case, report_dir=tmp_path, result_callback=reports.append)
+    assert code == (1 if issue else 0)
+    summary = json.loads(reports[0].read_text())
+    assert [row["status"] for row in summary["cases"]] == statuses
+    assert "order_no" not in summary["cases"][-1]
+    assert "test_feature" in _format_markdown(summary)

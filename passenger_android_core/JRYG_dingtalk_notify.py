@@ -152,8 +152,9 @@ def _format_markdown(batch_result: Dict) -> str:
     failed = sum(1 for c in cases if c.get("status") in ("failed", "interrupted"))
     not_run = total - passed - failed
 
-    status_emoji = "全部通过" if exit_code == 0 else "存在失败"
-    overall = f"{'pass' if exit_code == 0 else 'FAIL'}"
+    success = exit_code == 0 and total > 0 and total == passed
+    status_emoji = "全部通过" if success else "未全部通过"
+    overall = "pass" if success else "FAIL"
 
     lines = [
         f"### 香港乘客端Android自动化（{total}场景） {status_emoji}",
@@ -173,12 +174,15 @@ def _format_markdown(batch_result: Dict) -> str:
         "JRYG_test_android_meter_alipay_order.py::TestMeterAlipayAndroid::test_order_flow": "打錶的士｜Alipay HK",
         "JRYG_test_android_online_alipay_order.py::TestOnlineAlipayAndroid::test_order_flow": "網約車經濟型｜Alipay HK",
         "JRYG_test_android_online_bankcard_order.py::TestOnlineBankcardAndroid::test_order_flow": "網約車經濟型｜信用卡/扣帳卡",
+        "JRYG_test_android_passenger_settings.py::TestPassengerSettingsAndroid::test_email_settings_save_and_read_back": "设置｜电子邮箱保存及回读",
+        "JRYG_test_android_passenger_settings.py::TestPassengerSettingsAndroid::test_privacy_center_agreements_load_and_return": "设置｜隐私中心协议阅读及返回",
+        "JRYG_test_android_passenger_settings.py::TestPassengerSettingsAndroid::test_platform_rules_agreements_load_and_return": "设置｜平台协议及规则阅读与返回",
     }
 
     for case in cases:
         seq = case.get("sequence", "")
         case_file = case.get("case", "")
-        name = case_display.get(case_file, Path(case_file).stem)
+        name = case_display.get(case_file, case_file.replace("|", "｜"))
         status = case.get("status", "unknown")
         order_no = case.get("order_no", "-")
         started = case.get("started_at", "-")
@@ -246,20 +250,18 @@ def send_result(result: Dict) -> bool:
 
 
 class ScenarioNotification:
-    """直接 pytest 执行时仅汇总五场景，整个会话发送一次通知。"""
+    """直接 pytest 执行时只汇总 Android 主流程真机用例，整个会话发送一次通知。"""
 
     def __init__(self):
         self.rows = {}
         self.sent = False
 
     def pytest_collection_finish(self, session):
-        from .JRYG_scenarios import SCENARIOS
+        from .JRYG_scenarios import is_scenario
 
-        allowed = {f"{filename}::{class_name}::test_order_flow"
-                   for filename, class_name in SCENARIOS}
         for item in session.items:
             node = Path(item.nodeid).name
-            if node in allowed:
+            if is_scenario(item.nodeid):
                 self.rows[item.nodeid] = {
                     "sequence": len(self.rows) + 1, "case": node, "status": "not_run",
                 }

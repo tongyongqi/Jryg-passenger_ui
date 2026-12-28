@@ -17,7 +17,7 @@ if str(BASE_DIR) not in sys.path:
 from passenger_android_core.JRYG_dir_init import init_all_dirs
 from passenger_android_core.JRYG_config import REPORT_DIR, SETTINGS
 from passenger_android_core import JRYG_shared
-from passenger_android_core.JRYG_scenarios import scenario_nodes
+from passenger_android_core.JRYG_scenarios import is_scenario, scenario_nodes
 from passenger_android_core.JRYG_run_main_android import CompletedOrderGate, batch_order, run_batch
 from passenger_android_core.JRYG_android_device_guard import sleep_android_screen, sleep_mac_display
 
@@ -98,20 +98,24 @@ def _run_tests(argv=None):
     parser.add_argument("--report-file")
     parser.add_argument("--batch-result", help=argparse.SUPPRESS)
     options, extra_args = parser.parse_known_args(list(argv or []))
-    if options.batch and options.case:
-        print("[错误] --batch与--case不能同时使用。")
-        return 2
-    if options.batch_result and not options.case:
-        print("[错误] 批量完成凭据只能由独立场景输出。")
-        return 2
-    nodes = scenario_nodes(case=options.case)
-    if options.case:
-        if not nodes:
-            print("[错误] --case必须指定安卓独立场景文件、类名或完整节点。")
+    if options.batch_result:
+        if (options.batch or not options.case or "::" not in options.case
+                or not is_scenario(options.case)):
+            print("[错误] 批量完成凭据只能由独立真机节点输出。")
             return 2
-        selected = nodes
+        selected = [str(BASE_DIR / options.case)]
     else:
-        selected = batch_order(nodes) if options.batch else nodes
+        try:
+            selected = scenario_nodes(case=options.case)
+        except RuntimeError as exc:
+            print(f"[错误] {exc}")
+            return 2
+        if not selected:
+            print("[错误] 未匹配真机场景，请指定文件、类名、唯一方法名或完整节点。")
+            return 2
+        if options.batch:
+            selected = batch_order(selected)
+        print(f"[Android] 本次选中 {len(selected)} 条真机用例", flush=True)
     read_only = any(arg in ("--collect-only", "--co", "--help", "-h") for arg in extra_args)
     if options.batch and not read_only:
         if os.environ.get("HK_ANDROID_DINGTALK_OWNER"):
@@ -127,7 +131,7 @@ def _run_tests(argv=None):
             os.environ.pop("HK_ANDROID_DINGTALK_OWNER", None)
         try:
             sent = (send_batch_result(str(results[0])) if len(results) == 1 else send_text(
-                f"香港乘客端Android七场景自动化\n退出码：{exit_code}\n"
+                f"香港乘客端Android自动化（{len(selected)}场景）\n退出码：{exit_code}\n"
                 "本次未生成批次报告，请核查运行日志；不重跑订单或付款。"
             )) is True
         except Exception as exc:
@@ -141,13 +145,15 @@ def _run_tests(argv=None):
     pytest_args = ["-c", str(BASE_DIR / "pytest.ini"), "-v", "-s", *selected]
     if not read_only:
         pytest_args.extend([f"--html={report_file}", "--self-contained-html"])
-    gate = CompletedOrderGate() if options.batch_result and not read_only else None
+    gate = CompletedOrderGate(selected[0]) if options.batch_result and not read_only else None
     exit_code = pytest.main(pytest_args + extra_args, plugins=[gate] if gate is not None else [])
     if gate is not None:
-        if exit_code == 0 and len(gate.completed_orders) != 1:
+        if exit_code == 0 and not gate.passed:
+            print("[停止] 指定用例未完整通过，跳过或预期失败不能计为成功。")
             exit_code = 1
         Path(options.batch_result).write_text(json.dumps(
-            {"exit_code": int(exit_code), "completed_orders": gate.completed_orders},
+            {"exit_code": int(exit_code), "completed_orders": gate.completed_orders,
+             "passed_nodeid": gate.nodeid if exit_code == 0 else None},
             ensure_ascii=False, indent=2), encoding="utf-8")
     return exit_code
 

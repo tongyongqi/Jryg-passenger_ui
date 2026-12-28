@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""兼容已有定时任务，委托香港安卓五场景主流程入口。"""
+"""兼容已有定时任务，委托香港安卓主流程自动收集入口。"""
 
 from pathlib import Path
 import runpy

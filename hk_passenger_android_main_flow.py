@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""香港安卓包车两例、打表三例、网约车经济型两例入口；保留原启动文件名，默认执行真实订单和支付。
+"""香港安卓真机主流程入口；默认自动发现订单和非订单场景，含真实下单和支付。
 
 传入--collect-only只收集用例，不准备设备或执行订单。
 """
@@ -35,8 +35,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 2
 
     args = list(sys.argv[1:] if argv is None else argv)
-    print("香港乘客端Android：包车两例 + 打表三例 + 网约车经济型两例（共七场景）", flush=True)
-    print("默认执行下单、司机操作及支付；失败停止，不自动重试付款。", flush=True)
+    print("香港乘客端Android：按主流程目录自动收集真机场景", flush=True)
+    print("订单用例包含下单、司机操作及支付；批量失败停止，不自动重试付款。", flush=True)
     print("请连接Android设备并确保adb可用；会检测设备状态并尝试唤醒屏幕。", flush=True)
     print(f"报告目录：{project / 'report'}", flush=True)
     environment = os.environ.copy()

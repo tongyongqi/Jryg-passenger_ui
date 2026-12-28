@@ -144,13 +144,42 @@ class TestPassengerSettingsAndroid(AndroidLoginMixin, AndroidUIBase):
     def _wait_test_email(self):
         return self._wait_page(self.EMAIL_PAGE, ready=lambda page: self._email_field(page).get("text") == self.TEST_EMAIL)
 
+    def _adb_type(self, text):
+        """通过 ADB shell input 向当前焦点控件输入文本（模拟真实按键事件）。"""
+        import subprocess
+        safe = text.replace(" ", "%s").replace("'", "'\\''")
+        udid = self.order_settings["device"]["udid"]
+        subprocess.run(
+            f"adb -s {udid} shell input text '{safe}'",
+            shell=True, check=True, capture_output=True, text=True,
+        )
+
+    def _fill_email(self, field_node):
+        """用 ADB input 填写邮箱，确保 Flutter 输入框内部状态同步。"""
+        if field_node.get("text") == self.TEST_EMAIL:
+            return
+        field_el = self._login_native(self._page_root(), field_node)
+        field_el.click()
+        import subprocess
+        udid = self.order_settings["device"]["udid"]
+        subprocess.run(
+            f"adb -s {udid} shell input keyevent KEYCODE_CTRL_LEFT KEYCODE_A KEYCODE_DEL",
+            shell=True, check=True, capture_output=True, text=True,
+        )
+        self._adb_type(self.TEST_EMAIL)
+        # 校验输入已同步到 accessibility 树
+        root = self._page_root()
+        node = self._email_field(root)
+        if node.get("text") != self.TEST_EMAIL:
+            raise AssertionError(
+                f"ADB 输入邮箱后回读不一致：期望 {self.TEST_EMAIL!r}，实际 {node.get('text')!r}"
+            )
+
     def test_email_settings_save_and_read_back(self):
         """在测试账号保存指定邮箱，重新进入页面核验持久化。"""
         self._open_settings()
         root = self._open_email()
-        node = self._email_field(root)
-        if node.get("text") != self.TEST_EMAIL:
-            self._login_replace_text(self._login_native(root, node), self.TEST_EMAIL)
+        self._fill_email(self._email_field(root))
         self._click_entry(self._wait_test_email(), "保存")
         self._wait_page(self.SETTINGS)
         self._open_email()

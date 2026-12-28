@@ -1,4 +1,4 @@
-"""五场景公共配置副本与场景列表，不执行设备动作。"""
+"""Android 公共配置副本与订单场景列表，不执行设备动作。"""
 
 from copy import deepcopy
 import os

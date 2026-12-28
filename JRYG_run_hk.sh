@@ -1,5 +1,5 @@
 #!/bin/bash
-# 香港Android启动入口：运行五个独立订单场景，可用--case文件名选择单例。
+# 香港Android启动入口：自动收集主流程，可用 --case 选择指定场景。
 # 帮助/仅收集模式跳过ADB探测；不启动抓包服务，原样传递pytest退出码。
 set -u
 
@@ -37,7 +37,5 @@ exit_code=$?
 #     /usr/bin/pmset displaysleepnow 2>/dev/null || true
 # fi
 
-if [ -f "$BASE_DIR/report/JRYG_test_report_hk.html" ]; then
-    echo "[报告] file://$BASE_DIR/report/JRYG_test_report_hk.html"
-fi
+# 由运行器打印本次生成的报告，不引用其他批次遗留的单例报告。
 exit "$exit_code"

@@ -209,10 +209,12 @@ class TestOrderBase(AndroidBase):
             time.sleep(1)
         raise RuntimeError(f"{tag}: 未确认乘客进入呼叫中，禁止司机出车或重复下单付款")
 
-    def _read_visible_order_no(self):
+    def _read_visible_order_no(self, root=None):
         """只从乘客原生订单编号控件读单号；无控件与控件内容异常不等价。"""
+        if root is None:
+            root = self._passenger_root()
         prefix = E.PASSENGER_BUNDLE_ID + ":id/tv_order_no"
-        labels = [node_text(node) for node in visible_nodes(self._passenger_root())
+        labels = [node_text(node) for node in visible_nodes(root)
                   if node.get("resource-id") == prefix]
         if not labels:
             return None
@@ -224,11 +226,17 @@ class TestOrderBase(AndroidBase):
 
     def _bind_passenger_driver_order(self, expected):
         order_no = getattr(self, "current_order_no", None)
-        visible_order = self._read_visible_order_no()
+        root = self._passenger_root()
+        visible_order = self._read_visible_order_no(root)
         if (not order_no or self.driver_api.order_no != order_no
-                or (visible_order or expected) != order_no
+                or visible_order not in (None, order_no) or expected not in (None, order_no)
                 or order_no in getattr(self, "_completed_orders_before_run", set())):
             raise RuntimeError("乘客与司机仍未确认同一新订单，禁止推进服务状态或账单")
+        if visible_order is None and expected is None:
+            if (not self.driver_api.has_auto_assignment(order_no) or not self._pickup_driver_matches(root)
+                    or self._read_driver_stage(self.driver_api, order_no)["status"] != "accepted"):
+                raise RuntimeError("乘客页无单号，未确认同一新订单的自动指派及接驾身份，禁止推进服务状态或账单")
+            logger.info("乘客页未显示单号，已核对接驾状态、姓名、车牌及司机自动指派订单 %s 的接单状态", order_no)
         self._api_bound_order_no = order_no
 
     def _wait_and_accept_driver_dispatch(self, tag, expected):

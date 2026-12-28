@@ -600,6 +600,24 @@ class AndroidOrderMixin(AndroidPassengerMixin, AndroidPaymentMixin, AndroidUIBas
         self._cached_assigned_driver = result
         return result
 
+    def _pickup_driver_matches(self, root):
+        """无单号时只接受同一乘客页面的原生接驾状态、姓名和完整车牌。"""
+        nodes = visible_nodes(root)
+
+        def values(field):
+            return [node_text(node).strip() for node in nodes
+                    if node.get("resource-id") == E.PASSENGER_BUNDLE_ID + ":id/" + field]
+
+        statuses = values("tv_status_name")
+        if len(statuses) != 1 or not statuses[0].endswith(("司機正在趕來接您", "司机正在赶来接您")):
+            return False
+        blockers = (*E.ORDER_CANCELLED_KEYWORDS, *E.PAYMENT_UNCONFIRMED_KEYWORDS)
+        if any(word in text for text in map(node_text, nodes) for word in blockers):
+            return False
+        _, car, name = self._expected_driver_assignment()
+        return (bool(name) and values("tv_driver_name") == [name]
+                and read_android_passenger_car_numbers(root) == {car})
+
     def _assigned_driver_matches(self, tag):
         """当前页面车牌及姓名均与目标配置一致才算匹配，不把任意接单司机认作测试司机。"""
         _, expected_car, expected_name = self._expected_driver_assignment()

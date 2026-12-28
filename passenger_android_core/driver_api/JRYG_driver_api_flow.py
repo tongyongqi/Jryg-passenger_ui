@@ -617,6 +617,14 @@ class DriverApiFlow:
     # ------------------------------------------------------------------
     # 接单（绑单）
     # ------------------------------------------------------------------
+    def has_auto_assignment(self, order_no):
+        """仅认可本次轮询已核验、且未主动抢单的接驾中订单。"""
+        snapshot = self._dispatch_order or {}
+        return (bool(self.driver_id) and bool(order_no) and self.order_no == order_no == snapshot.get("order_no")
+                and order_no not in self._grab_submissions
+                and snapshot.get("order_status") == 3 and snapshot.get("order_service_status") == 1
+                and ("driver_id" not in snapshot or str(snapshot["driver_id"]) == self.driver_id))
+
     def accept_order(self, order_no=None, business_type=None, order_type=None, *,
                      allow_grab=True, require_socket=False):
         """核对当前司机同订单状态；已指派已出发不重复请求grab。"""
