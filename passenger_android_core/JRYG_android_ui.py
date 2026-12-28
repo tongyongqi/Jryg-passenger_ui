@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 import json
+from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -12,6 +13,19 @@ import xml.etree.ElementTree as ET
 from selenium.common.exceptions import StaleElementReferenceException
 
 from .JRYG_android_session import AndroidSessionLease
+
+def chromedriver_capabilities(config):
+    """仅使用明确配置的本地驱动，不启用自动下载或忽略版本检查。"""
+    executable = config.get("chromedriver_executable")
+    if not executable:
+        return {}
+    path = Path(executable)
+    if not path.is_absolute():
+        path = Path(__file__).resolve().parents[1] / path
+    if not path.is_file():
+        raise RuntimeError(f"配置的ChromeDriver不存在：{path}")
+    return {"appium:chromedriverExecutable": str(path.resolve())}
+
 
 CLASS_MAP = {
     "XCUIElementTypeTextField": "android.widget.EditText",
@@ -268,6 +282,7 @@ class AndroidClient:
             "appium:adbExecTimeout": 20000,
             "appium:uiautomator2ServerReadTimeout": server_timeout,
             "appium:disableWindowAnimation": config.get("disable_window_animation", True),
+            **chromedriver_capabilities(config),
             **{f"appium:settings[{key}]": value for key, value in source_settings.items()},
         })
         url = f"http://{config.get('appium_host', '127.0.0.1')}:{config.get('appium_port', 4723)}"
@@ -383,6 +398,7 @@ class AndroidClient:
             "appium:uiautomator2ServerReadTimeout": config.get(
                 "uiautomator2_server_read_timeout", max(1, int((config.get("request_timeout", 20) - 5) * 1000))),
             "appium:disableWindowAnimation": config.get("disable_window_animation", True),
+            **chromedriver_capabilities(config),
             **{f"appium:settings[{key}]": value for key, value in source_settings.items()},
         })
         url = f"http://{config.get('appium_host', '127.0.0.1')}:{config.get('appium_port', 4723)}"

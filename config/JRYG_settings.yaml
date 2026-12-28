@@ -7,6 +7,7 @@ device:
   device_name: "Android_Device"
   appium_host: "127.0.0.1"
   appium_port: 4723
+  chromedriver_executable: "tools/chromedriver-mac-x64/chromedriver"
   system_port: 8201
   session_create_timeout: 180
   request_timeout: 20

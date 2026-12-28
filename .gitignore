@@ -22,6 +22,20 @@ __pycache__/
 
 # Appium / logs
 *.log
+# Local ChromeDriver for Android WebView 126
+tools/chromedriver-mac-x64/
 
 # Screenshots (test artifacts)
 screenshots/
+
+# Local runtime artifacts and workspace settings
+logs/
+.test_tmp/
+.mitmproxy/
+*.code-workspace
+
+# Local generation helpers (not Hong Kong business code)
+/_coupon_code/
+
+# Local capture artifacts
+/tools/driver_api_capture.txt

@@ -9,6 +9,7 @@ import warnings
 import xml.etree.ElementTree as ET
 
 from . import JRYG_android_ui_elements as E
+from .JRYG_android_device_guard import dismiss_system_overlays
 from .JRYG_logger import logger
 
 
@@ -99,8 +100,14 @@ class AndroidLoginMixin:
                    and node.get("resource-id") == prefix + "txt_name"] for tab in tabs]
         return len(home) == 1 and labels == [[], ["優惠券"], ["我的"]]
 
+    def _login_dismiss_system_overlays(self):
+        udid = (self.order_settings.get("device") or {}).get("udid")
+        if udid:
+            dismiss_system_overlays(udid)
+
     def _login_snapshot(self):
         """截取登录页快照，校验前台包并返回页面分类结果与页面树根节点。"""
+        self._login_dismiss_system_overlays()
         driver = self.client.driver
         package = driver.current_package
         expected = self.order_settings["packages"]["passenger_hk"]
@@ -278,12 +285,14 @@ class AndroidLoginMixin:
         timeout = config.get("launch_timeout", 30)
         if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or timeout <= 0:
             raise ValueError("安卓乘客启动launch_timeout必须为正数")
+        self._login_dismiss_system_overlays()
         if driver.current_package == package:
             return
         self.client.app_activate(package)
         deadline = time.monotonic() + timeout
         foreground = None
         while time.monotonic() < deadline:
+            self._login_dismiss_system_overlays()
             foreground = driver.current_package
             if foreground == package or foreground in self.PERMISSION_PACKAGES:
                 return

@@ -3,6 +3,8 @@
 共用渠道入口来自Android，设备定位由Android实现；渠道提交不能替代司机同单到账。
 """
 
+from contextlib import contextmanager
+from pathlib import Path
 import re
 import time
 import xml.etree.ElementTree as ET
@@ -81,27 +83,147 @@ class AndroidPaymentMixin(HKAndroidPaymentMixin):
             raise RuntimeError(f"Android {placeholders[0]}同容器输入框不唯一或不可用，禁止填写")
         return [AndroidElement(self.client, fields[0])]
 
+    BANKCARD_FIELDS = (
+        (("卡號", "卡号", "Card Number"), "cardNo-element", "卡號"),
+        (("月 / 年", "月/年", "MM/YY", "Expiry"), "expiryDate-element", "月 / 年"),
+        (("CVV",), "cardCVV-element", "CVV 碼"),
+        (("持卡人姓名", "Name"), "cardHolderName-element", "持卡人姓名"),
+    )
+
+    def _android_native_card_field(self, placeholders):
+        fields = self.client(className="android.widget.EditText").find_elements()
+        matched = [field for field in fields if any(
+            placeholder.lower() in (field.label + " " + (field.native.get_attribute("hint") or "")).lower()
+            for placeholder in placeholders)]
+        return matched or self._android_labelled_card_field(placeholders)
+
+    @contextmanager
+    def _android_bankcard_web_context(self):
+        self._android_payment_guard()
+        driver = self.client.driver
+        context = "WEBVIEW_" + self.order_settings["packages"]["passenger_hk"]
+        if context not in driver.contexts:
+            raise RuntimeError("Android 银行卡WebView上下文缺失，禁止输入")
+        try:
+            driver.switch_to.context(context)
+            yield driver
+        finally:
+            driver.switch_to.context("NATIVE_APP")
+
+    def _android_web_card_fields(self, driver):
+        expected_url = getattr(self, "_bankcard_webview_url", None)
+        if expected_url and driver.current_url != expected_url:
+            raise RuntimeError("Android 银行卡支付页面已变化，禁止复用其他支付页")
+        result = {}
+        for placeholders, identifier, hint in self.BANKCARD_FIELDS:
+            fields = driver.find_elements("id", identifier)
+            if not fields:
+                return None
+            if (len(fields) != 1 or fields[0].tag_name.lower() != "input"
+                    or fields[0].get_attribute("placeholder") != hint
+                    or not fields[0].is_displayed() or not fields[0].is_enabled()
+                    or fields[0].get_attribute("readonly") in ("true", "readonly")):
+                raise RuntimeError("Android 银行卡DOM输入框不唯一或不可编辑，禁止填写")
+            result[placeholders] = fields[0]
+        return result
+
+    def _android_bankcard_controls_ready(self):
+        native = [self._android_native_card_field(list(placeholders))
+                  for placeholders, _, _ in self.BANKCARD_FIELDS]
+        if all(len(fields) == 1 and fields[0].native.is_displayed() and fields[0].native.is_enabled()
+               for fields in native):
+            self._bankcard_use_webview = False
+            return True
+        if any(len(fields) > 1 for fields in native):
+            raise RuntimeError("Android 银行卡原生输入框不唯一，禁止填写")
+        context = "WEBVIEW_" + self.order_settings["packages"]["passenger_hk"]
+        if context not in self.client.driver.contexts:
+            return False
+        with self._android_bankcard_web_context() as driver:
+            fields = self._android_web_card_fields(driver)
+            if fields is None:
+                return False
+            self._bankcard_webview_url = driver.current_url
+            self._bankcard_use_webview = True
+            logger.info("银行卡四个DOM字段已唯一核验，使用WebView输入，不改变支付提交次数")
+            return True
+
     def _fill_payment_field(self, placeholders, value):
-        """等待唯一匹配字段，清空后填写并收键盘，不输出付款数据。"""
-        def locate():
-            """按可见输入框label或hint匹配候选占位文案，返回有限列表。"""
-            fields = self.client(className="android.widget.EditText").find_elements()
-            matched = [field for field in fields if any(
-                placeholder.lower() in (field.label + " " + (field.native.get_attribute("hint") or "")).lower()
-                for placeholder in placeholders)]
-            if not matched:
-                return self._android_labelled_card_field(placeholders)
-            return matched
-        fields = self._wait(locate, f"Android 支付输入框未定位：{placeholders}", timeout=15)
+        """按唯一原生或已核实DOM字段填写，回读实际值，不输出付款数据。"""
+        if getattr(self, "_bankcard_use_webview", False):
+            with self._android_bankcard_web_context() as driver:
+                fields = self._android_web_card_fields(driver)
+                if fields is None or tuple(placeholders) not in fields:
+                    raise RuntimeError("Android 银行卡DOM字段已变化，禁止填写或提交")
+                field = fields[tuple(placeholders)]
+                field.clear()
+                field.send_keys(value)
+                actual = re.sub(r"[\s/]+", "", field.get_attribute("value") or "")
+                if actual != re.sub(r"[\s/]+", "", value):
+                    raise RuntimeError("Android 银行卡DOM输入回读不一致，禁止提交")
+            self.client.dismiss_keyboard()
+            return
+        fields = self._wait(lambda: self._android_native_card_field(placeholders),
+                            f"Android 支付输入框未定位：{placeholders}", timeout=15)
         if len(fields) != 1:
             raise RuntimeError("Android 支付输入框不唯一，禁止填写及提交")
         fields[0].set_text(value)
         self.client.dismiss_keyboard()
 
+    def _android_record_bankcard_wait_failure(self, attempt, exc):
+        """重启前保存每次等待失败现场，取证异常不覆盖原失败。"""
+        record = {"attempt": attempt, "error": str(exc)}
+        records = list(getattr(self, "_bankcard_wait_failures", []))
+        records.append(record)
+        self._bankcard_wait_failures = records
+        try:
+            directory = Path(__file__).resolve().parents[2] / "report/diagnostics"
+            directory.mkdir(parents=True, exist_ok=True)
+            path = directory / f"bankcard_wait_{time.time_ns()}_{attempt}.png"
+            self.client.screenshot(str(path))
+            record["screenshot"] = str(path)
+        except Exception as evidence_exc:
+            record["screenshot_error"] = type(evidence_exc).__name__
+            logger.warning("银行卡表单第%s次等待失败截图不可用：%s", attempt, type(evidence_exc).__name__)
+
+    def _android_restart_for_bankcard_wait(self, tag, retry):
+        """只终止并重新打开已配置的乘客App，不重建会话或点击付款。"""
+        logger.warning("【%s】银行卡表单重试%s/2：关闭并重新打开乘客App，不重新下单或点击支付", tag, retry)
+        self._android_restart_passenger_for_payment()
+
+    def _android_wait_bankcard_form(self, tag):
+        """首次等待及额外两次重启检测；付款结果未知时不得再次提交。"""
+        message = "Android 银行卡表单未出现"
+        self._bankcard_payment_uncertain = False
+
+        def ready():
+            texts = self._android_get_all_texts(self.client)
+            uncertain = (*E.PAYMENT_UNCONFIRMED_KEYWORDS, "我們仍然無法確認您的付款")
+            if any(keyword in text for text in texts for keyword in uncertain):
+                self._bankcard_payment_uncertain = True
+                return False
+            if not any(keyword in text for text in texts for keyword in E.BANK_PAGE_KEYWORDS):
+                return False
+            if self._bankcard_payment_uncertain:
+                raise RuntimeError("Android 本单曾出现付款结果未知，重启后仍须核对付款记录，禁止再次提交")
+            self._android_payment_guard()
+            return self._android_bankcard_controls_ready()
+
+        for attempt in range(1, 4):
+            try:
+                return self._wait(ready, message, timeout=15)
+            except TimeoutError as exc:
+                if str(exc) != message:
+                    raise
+                self._android_record_bankcard_wait_failure(attempt, exc)
+                if attempt == 3:
+                    detail = "；页面曾提示付款结果未知，须核对付款记录" if self._bankcard_payment_uncertain else ""
+                    raise TimeoutError(f"{message}：首次等待及2次App重启重试均未恢复{detail}，未重复提交支付") from exc
+                self._android_restart_for_bankcard_wait(tag, attempt)
+
     def _android_fill_bank_card_form(self, tag):
-        """依次提交卡表单和OTP，等待离开验证页；True仅表示渠道步骤结束。"""
-        self._wait(lambda: any(keyword in text for text in self._android_get_all_texts(self.client)
-                              for keyword in E.BANK_PAGE_KEYWORDS), "Android 银行卡表单未出现", timeout=15)
+        """表单未出现时最多重启重试两次；卡表单和OTP仍只提交一次。"""
+        self._android_wait_bankcard_form(tag)
         for placeholders, value in (
             (["卡號", "卡号", "Card Number"], E.TEST_CARD_NUMBER),
             (["月 / 年", "月/年", "MM/YY", "Expiry"], E.TEST_CARD_EXPIRY),
@@ -186,7 +308,8 @@ class AndroidPaymentMixin(HKAndroidPaymentMixin):
             raise RuntimeError("Android 支付页面存在弹窗，停止，不重复提交")
         texts = [node.get("label", "") for node in root.iter()
                  if node.get("visible") == "true" and node.tag != "XCUIElementTypeTextField" and node.get("label")]
-        if any(keyword in text for text in texts for keyword in E.PAYMENT_UNCONFIRMED_KEYWORDS):
+        uncertain = (*E.PAYMENT_UNCONFIRMED_KEYWORDS, "我們仍然無法確認您的付款")
+        if any(keyword in text for text in texts for keyword in uncertain):
             raise RuntimeError("Android 付款记录或退款结果待核对，停止，不重复提交")
         failures = ("Payment Failed", "Incorrect OTP", "Authentication Failed",
                     "支付失敗", "支付失败", "驗證失敗", "验证失败")

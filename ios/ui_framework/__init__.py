@@ -21,14 +21,13 @@
 #   - JRYG_ios_payment.py   ：银行卡/Alipay HK共用支付入口，由iOSBase继承
 #   - JRYG_driver_runtime.py：单/双设备配置解析，不访问司机业务接口
 #   - JRYG_driver_ui.py     ：司机UI封装（出车、接单、滑动、账单、同单到账核验）
-#   - JRYG_driver_api.py    ：司机端接口操作（登录/出车/接单/流转/账单，替代UI操作）
 #   - JRYG_order_flow.py    ：参数化双端订单编排基类，所有cases共用
 # App启动遮挡清理及起终点配置统一调用iOSBase公共方法，订单顺序由OrderBase编排。
 #
 # 按职责归档：
 #   - cases/   ：全部真机场景文件，只配置车型和渠道；conftest负责生命周期
-#   - runners/ ：主运行器、司机薄入口和WDA准备Shell
-#   - tools/   ：设备检查；legacy/仅保留历史接口工具，不供UI流程调用
+#   - runners/ ：乘客端回归主运行器和WDA准备Shell
+#   - tools/   ：设备检查
 #   - config/  ：配置文件；docs/保存已有验证记录
 # 公共函数只在本包维护，不在运行脚本或场景用例中复制实现。
 #

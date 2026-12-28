@@ -13,6 +13,7 @@ import time
 from urllib.parse import parse_qs, urlsplit
 import xml.etree.ElementTree as ET
 
+from .JRYG_android_device_guard import dismiss_system_overlays
 from .JRYG_logger import logger
 
 
@@ -24,8 +25,15 @@ class AlipayPageStuckError(TimeoutError):
     """Alipay 沙箱一直在加载，尚未点击 Pay Now。"""
 
 
+class AlipayAppPaymentUnconfirmedError(RuntimeError):
+    """乘客 App 显示付款结果未知；只能重启 App 并查询原交易。"""
+
+
 class HKAndroidPaymentMixin:
     """由AndroidBase继承，所有香港Android用例共享同一支付入口。"""
+
+    ALIPAY_APP_UNCONFIRMED_LABELS = ("我們仍然無法確認您的付款", "我们仍然无法确认您的付款")
+    ALIPAY_APP_RESTART_LIMIT = 3
 
     def _android_pay(self, tag, payment, *, stage="postpaid"):
         """共用入口：payment 为 bankcard/alipay；stage 为 postpaid/submitted。
@@ -107,6 +115,8 @@ class HKAndroidPaymentMixin:
         if status == "failure":
             self._android_screenshot("alipay_payment_failed.png")
             raise RuntimeError(f"{tag}: Alipay HK支付失败、取消或结果冲突，停止流程")
+        if self._alipay_app_payment_unconfirmed(texts):
+            raise AlipayAppPaymentUnconfirmedError(f"{tag}: 乘客App提示無法確認您的付款，只核对原交易")
         if status == "pending_success":
             if not getattr(self, "_alipay_success_pending", False):
                 logger.info("【%s】浏览器蒙层下发现成功候选，暂不判通过；只查询同单到账，不再点击付款", tag)
@@ -120,6 +130,51 @@ class HKAndroidPaymentMixin:
         if status == "success":
             logger.info("【%s】Alipay支付结果已确认，证据来源=%s；不重复付款，最终同单核验保持不变", tag, source)
         return status, source
+
+    def _alipay_app_payment_unconfirmed(self, texts):
+        from .JRYG_android_ui_elements import PASSENGER_BUNDLE_ID
+
+        return (any(label in text for text in texts for label in self.ALIPAY_APP_UNCONFIRMED_LABELS)
+                and self.client.driver.current_package == PASSENGER_BUNDLE_ID)
+
+    def _android_restart_passenger_for_payment(self):
+        package = self.order_settings["packages"]["passenger_hk"]
+        driver = self.client.driver
+        if driver.current_package != package:
+            raise RuntimeError("支付重试前乘客App不在前台，禁止终止其他App")
+        driver.terminate_app(package)
+        self._wait(lambda: driver.query_app_state(package) == 1,
+                   "Android 乘客App未确认停止，禁止继续重试", timeout=5)
+        self.client.app_activate(package)
+        self._wait(lambda: driver.current_package == package,
+                   "Android 乘客App重启后未回到前台", timeout=15)
+
+    def _android_recheck_alipay_after_app_error(self, tag):
+        """只重启乘客 App、只读核验已绑定的原订单；保留所有支付提交标记。"""
+        def same_order_paid():
+            return self._android_alipay_same_order_paid(tag) is True
+
+        if same_order_paid():
+            return
+        limit = self.ALIPAY_APP_RESTART_LIMIT
+        wait_message = "Alipay HK 原订单支付未确认"
+        while self._alipay_app_restart_count < limit:
+            self._alipay_app_restart_count += 1
+            retry = self._alipay_app_restart_count
+            try:
+                self._android_screenshot(f"alipay_app_unconfirmed_{time.time_ns()}_{retry}.png")
+            except Exception as exc:
+                logger.warning("【%s】Alipay HK 重启前截图失败：%s", tag, type(exc).__name__)
+            logger.warning("【%s】Alipay HK 付款结果未知，重启乘客App %s/%s，只核对原交易，不重复付款",
+                           tag, retry, limit)
+            self._android_restart_passenger_for_payment()
+            try:
+                self._wait(same_order_paid, wait_message, timeout=15)
+                return
+            except TimeoutError as exc:
+                if str(exc) != wait_message:
+                    raise
+        raise AlipayAppPaymentUnconfirmedError(f"{tag}: Alipay HK 重启{limit}次仍未确认原交易，停止，不重复付款")
 
     def _android_alipay_payment_page_left(self, tag):
         """绑定后付单从浏览器回 App 后只查询，不在 App 中找 Pay Now 或重开支付。"""
@@ -237,19 +292,11 @@ class HKAndroidPaymentMixin:
         loading_since = None
         logger.info(f"【{tag}】等待Alipay HK支付页加载，最多{wait_seconds}秒，不重复确认支付")
         while time.monotonic() < deadline:
-            # 每轮先检测并关闭 vivo USB 连接弹窗，避免弹窗遮挡支付页导致超时
-            try:
-                udid = (getattr(self, "android_settings", None) or
+            settings = (getattr(self, "android_settings", None) or
                         getattr(self, "order_settings", None) or {})
-                if isinstance(udid, dict):
-                    udid = (udid.get("device") or {}).get("udid", "")
-                if udid:
-                    from .JRYG_android_device_guard import dismiss_usb_dialog
-                    if dismiss_usb_dialog(udid):
-                        logger.info("【%s】[USB弹窗] 支付等待期间检测到 USB 弹窗并已关闭，继续等待 Pay Now", tag)
-                        loading_since = None
-            except Exception:
-                pass
+            udid = (settings.get("device") or {}).get("udid")
+            if udid and dismiss_system_overlays(udid):
+                loading_since = None
             self._android_alipay_payment_page_left(tag)
             result = self._android_alipay_result(tag, deadline)
             if result[0] in ("success", "pending_success"):
@@ -324,6 +371,8 @@ class HKAndroidPaymentMixin:
             return False
         if any(kw in text for text in texts for kw in ORDER_FAIL_KEYWORDS):
             return False
+        if self._alipay_app_payment_unconfirmed(texts):
+            raise AlipayAppPaymentUnconfirmedError(f"{tag}: 乘客App提示無法確認您的付款，只核对原交易")
         if any(kw in text for text in texts for kw in PAYMENT_UNCONFIRMED_KEYWORDS):
             return False
         if not any(kw in text for text in texts for kw in PREPAID_ORDER_CONFIRMED_KEYWORDS):
@@ -331,19 +380,8 @@ class HKAndroidPaymentMixin:
         logger.info("【%s】已跳回乘客App并显示已下单文案，判定Alipay预付支付通道成功；不重复付款", tag)
         return True
 
-    def _android_complete_alipay_payment(self, tag, *, return_home=True):
-        """核验支付结果；沙箱卡住时最多重开原链接一次，不重复提交。"""
-        self._alipay_next_visual_probe = 0
-        self._alipay_return_attempted = False
-        scope = (getattr(self, "current_order_no", None), return_home)
-        if getattr(self, "_alipay_submission_scope", None) != scope:
-            self._alipay_pay_now_submitted = False
-            self._alipay_browser_panel_dismissed = False
-            self._alipay_success_pending = False
-            self._alipay_browser_seen = False
-            self._alipay_payment_page_left = False
-            self._alipay_reopen_attempted = False
-            self._alipay_submission_scope = scope
+    def _android_wait_for_alipay_success(self, tag):
+        """完成当前渠道步骤；沙箱卡住时最多重开原链接一次。"""
         try:
             result = self._android_wait_and_click_alipay_pay_now(tag)
         except AlipayPageStuckError:
@@ -378,6 +416,32 @@ class HKAndroidPaymentMixin:
                 result = ("success", "prepaid_app_order")
                 break
             time.sleep(min(2, max(0, deadline - time.monotonic())))
+
+    def _android_complete_alipay_payment(self, tag, *, return_home=True):
+        """核验支付结果；乘客App报错后只重启并核对原交易，不重新付款。"""
+        self._alipay_next_visual_probe = 0
+        self._alipay_return_attempted = False
+        scope = (getattr(self, "current_order_no", None), return_home)
+        if getattr(self, "_alipay_submission_scope", None) != scope:
+            self._alipay_pay_now_submitted = False
+            self._alipay_browser_panel_dismissed = False
+            self._alipay_success_pending = False
+            self._alipay_browser_seen = False
+            self._alipay_payment_page_left = False
+            self._alipay_reopen_attempted = False
+            self._alipay_app_recheck_required = False
+            self._alipay_app_restart_count = 0
+            self._alipay_submission_scope = scope
+        if not self._alipay_app_recheck_required:
+            try:
+                self._android_wait_for_alipay_success(tag)
+            except AlipayAppPaymentUnconfirmedError:
+                self._alipay_app_recheck_required = True
+        if self._alipay_app_recheck_required:
+            self._android_recheck_alipay_after_app_error(tag)
+            if return_home:
+                self._android_back_to_home(tag)
+            return
         return_app = getattr(self, "_android_alipay_return_to_app", None)
         if callable(return_app) and return_app(tag) is True:
             if return_home:

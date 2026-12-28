@@ -76,7 +76,7 @@ HK_DRIVER_UI_STOP_AFTER=submitted HK_ORDER_AMOUNT=5 HK_OTHER_AMOUNT=0 ../.venv/b
 
 ## 五、日志与关键实现文件
 
-- `ui_framework/JRYG_driver_ui.py`：司机页面状态机、真实滑块坐标、账单字段核对、订单号采集与付款后的同订单详情刷新；`runners/JRYG_run_driver_flow.py` 仅委托此公共模块。
+- `ui_framework/JRYG_driver_ui.py`：供乘客端双端回归调用的司机页面状态机，负责滑块操作、账单核对、订单号采集及付款后刷新同一订单详情。
 - `ui_framework/JRYG_order_flow.py`：先司机出车→乘客下单→司机账单→乘客支付→司机详情核验的唯一主编排。
 - `ui_framework/JRYG_ios_ui_base.py`：地址/车型/支付通用UI，卡表单字段顺序、有限UUID元素遍历、一次OTP清空输入验证。
 - `cases/JRYG_test_ios_meter_epayment_order.py`：指定本次已验证的 `meter` 与 `epayment` 参数。

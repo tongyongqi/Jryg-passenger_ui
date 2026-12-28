@@ -14,11 +14,11 @@
     <key>WorkingDirectory</key>
     <string>/Users/tongyongqi/Desktop/codebuddy-daima/JRYG_Passenger_UI_HK-android_副本</string>
 
-    <!-- 定时：每天 01:00 执行一次 -->
+    <!-- 定时：每天 10:00 执行一次 -->
     <key>StartCalendarInterval</key>
     <dict>
         <key>Hour</key>
-        <integer>1</integer>
+        <integer>10</integer>
         <key>Minute</key>
         <integer>0</integer>
     </dict>
@@ -40,6 +40,9 @@
         <!-- 需要 @ 的手机号（逗号分隔） -->
         <key>DINGTALK_AT_MOBILES</key>
         <string></string>
+        <!-- launchd 不读取终端配置；Appium 创建 Android 会话时需要 SDK 根目录 -->
+        <key>ANDROID_HOME</key>
+        <string>/Users/tongyongqi/Library/Android/sdk</string>
         <!-- PATH 确保 adb 等命令可用 -->
         <key>PATH</key>
         <string>/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin</string>

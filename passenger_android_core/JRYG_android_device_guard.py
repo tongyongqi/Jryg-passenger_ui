@@ -9,6 +9,7 @@ Mac 电脑熄屏通过 caffeinate 防休眠 + ioreg 检测锁屏状态；
 """
 
 import logging
+import re
 import shutil
 import subprocess
 import time
@@ -36,7 +37,76 @@ USB_DIALOG_PACKAGES = {
 USB_DIALOG_CANCEL_TEXTS = ("取消",)
 
 
-def dismiss_usb_dialog(udid):
+def _has_notification_shade(windows):
+    return any(
+        re.search(r"(?<![\w.])com\.android\.systemui(?=[:/\s])", window)
+        and re.search(r"(?:^|[\s:/])NotificationShade(?=[\s}])", window)
+        for window in re.findall(r"^\s*mCurrentFocus\s*=\s*(Window\{[^\n]+)", windows, re.M)
+    )
+
+
+class SystemOverlayError(DeviceUnlockError):
+    """已识别的系统遮挡未能安全清理，不再重试唤醒。"""
+
+
+def _keyguard_state(windows):
+    state = re.search(r"^([ \t]*)KeyguardServiceDelegate\s*\n((?:\1[ \t]+[^\n]*\n?)*)", windows, re.M)
+    return dict(re.findall(r"^[ \t]+(\w+)=([^\s]+)", state[2], re.M)) if state else {}
+
+
+def _wait_for_window(udid, ready, message):
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        windows = _adb_shell(udid, "dumpsys", "window", timeout=3)
+        if re.search(r"^[ \t]*mCurrentFocus\s*=\s*Window\{", windows, re.M) and ready(windows):
+            return windows
+        time.sleep(min(0.25, max(0, deadline - time.monotonic())))
+    raise SystemOverlayError(message)
+
+
+def _clear_notification_shade(udid, windows):
+    keyguard = _keyguard_state(windows)
+    if keyguard.get("showing") == "true":
+        if keyguard.get("secure") != "false" or keyguard.get("mSimSecure") == "true":
+            raise SystemOverlayError("Android 锁屏需要认证，已停止，不输入密码或点击业务页面")
+        LOG.info("[设备锁屏] 检测到无密码锁屏，尝试退出锁屏")
+        _adb_shell(udid, "wm", "dismiss-keyguard", timeout=5)
+        windows = _wait_for_window(
+            udid, lambda current: _keyguard_state(current).get("showing") == "false",
+            "Android 无密码锁屏未确认退出，已停止，不点击业务页面",
+        )
+        LOG.info("[设备锁屏] 已确认退出锁屏")
+    if _has_notification_shade(windows):
+        LOG.info("[通知面板] 检测到 Android 系统通知面板，尝试收起")
+        _adb_shell(udid, "cmd", "statusbar", "collapse", timeout=5)
+        windows = _wait_for_window(
+            udid, lambda current: not _has_notification_shade(current),
+            "Android 系统通知面板未确认收起，已停止，不点击业务页面",
+        )
+        LOG.info("[通知面板] 已确认收起")
+    return windows
+
+
+def dismiss_system_overlays(udid):
+    """收起明确可识别的系统通知面板，再处理其下可能出现的 vivo USB 弹窗。"""
+    if not _adb_device_connected(udid):
+        return False
+    try:
+        windows = _adb_shell(udid, "dumpsys", "window", timeout=10)
+    except DeviceUnlockError:
+        return False
+    shade_visible = _has_notification_shade(windows)
+    if shade_visible:
+        try:
+            windows = _clear_notification_shade(udid, windows)
+        except SystemOverlayError:
+            raise
+        except DeviceUnlockError as exc:
+            raise SystemOverlayError("Android 系统遮挡清理失败，已停止，不点击业务页面") from exc
+    return dismiss_usb_dialog(udid, windows=windows) or shade_visible
+
+
+def dismiss_usb_dialog(udid, *, windows=None):
     """检测并关闭 vivo USB 连接方式选择弹窗。
 
     vivo 手机（如 V2303A）在 USB 插入/充电切换时会弹出
@@ -49,15 +119,16 @@ def dismiss_usb_dialog(udid):
     :param udid: Android 设备 UDID
     :return: True 表示关闭了弹窗，False 表示无弹窗
     """
-    if not _adb_device_connected(udid):
-        return False
-    try:
-        output = _adb_shell(udid, "dumpsys", "window", timeout=10)
-    except DeviceUnlockError:
-        return False
+    if windows is None:
+        if not _adb_device_connected(udid):
+            return False
+        try:
+            windows = _adb_shell(udid, "dumpsys", "window", timeout=10)
+        except DeviceUnlockError:
+            return False
     # 检测 mCurrentFocus 是否包含 USB 弹窗
     has_usb_dialog = False
-    for line in output.splitlines():
+    for line in windows.splitlines():
         line = line.strip()
         if "mCurrentFocus" in line and any(
             pkg in line for pkg in USB_DIALOG_PACKAGES
@@ -234,19 +305,16 @@ def wake_screen(udid):
 
     如果屏幕已点亮则不重复发送；
     如果屏幕熄灭则发送一次电源键唤醒，不输入锁屏密码。
-    唤醒后检测并关闭可能出现的 USB 连接弹窗。
+    屏幕点亮时清理已识别的系统遮挡。
     """
-    # 无论是否需要唤醒，都先检测 USB 弹窗（定时任务中途也可能弹出）
-    dismiss_usb_dialog(udid)
     if is_screen_on(udid):
+        dismiss_system_overlays(udid)
         return False
     LOG.info("[熄屏检查] Android 设备已熄屏，发送 KEYCODE_POWER 唤醒，不输入密码")
     _adb_shell(udid, "input", "keyevent", "26", timeout=5)
     time.sleep(2)
-    # 唤醒后再次检查
     if is_screen_on(udid):
-        # 唤醒后可能弹出 USB 弹窗
-        dismiss_usb_dialog(udid)
+        dismiss_system_overlays(udid)
         LOG.info("[熄屏检查] Android 设备已唤醒，继续执行")
         return True
     # 可能需要上滑解锁（防锁屏壁纸页）
@@ -256,6 +324,7 @@ def wake_screen(udid):
     except DeviceUnlockError:
         pass
     if is_screen_on(udid):
+        dismiss_system_overlays(udid)
         LOG.info("[熄屏检查] Android 设备已唤醒（上滑后），继续执行")
         return True
     raise DeviceUnlockError(
@@ -286,13 +355,14 @@ def ensure_unlocked(udid, *, deadline=None):
     deadline = min(deadline, time.monotonic() + 30)
 
     if is_screen_on(udid):
-        # 屏幕已亮，检测 USB 弹窗后静默返回
-        dismiss_usb_dialog(udid)
+        dismiss_system_overlays(udid)
         return False
 
     while time.monotonic() < deadline:
         try:
             return wake_screen(udid)
+        except SystemOverlayError:
+            raise
         except DeviceUnlockError:
             remaining = deadline - time.monotonic()
             if remaining <= 0:

@@ -348,10 +348,8 @@ class AndroidPassengerMixin(AndroidLoginMixin):
                            "Android 地址搜索框未出现")
         if len(field) != 1:
             raise RuntimeError("Android 地址搜索框不唯一")
-        if is_start:
-            self._assert_origin_search_mode(self._passenger_root())
         search_text = E.NORTH_POINT_SEARCH_TEXT if north_point else address
-        self._login_replace_text(field[0].native, search_text)
+        self._replace_address_query(search_text, is_start=is_start)
         self._check_address_query(self._passenger_root(), search_text)
         self.client.driver.execute_script("mobile: performEditorAction", {"action": "search"})
 
@@ -401,6 +399,26 @@ class AndroidPassengerMixin(AndroidLoginMixin):
         if is_start:
             self._wait_selected_origin(expected_names, north_point)
         logger.info("Android地址选择已返回；%s：%s", "实际起点已核验" if is_start else "终点待路线核验", address)
+
+    def _replace_address_query(self, value, *, is_start):
+        """确认搜索页后重新定位输入框；单次写入，控件失效时保留原异常。"""
+        root = self._passenger_root()
+        resource_id = E.PASSENGER_BUNDLE_ID + ":id/et_search"
+        fields = [node for node in visible_nodes(root)
+                  if node.get("resource-id") == resource_id]
+        if len(fields) != 1 or fields[0].get("enabled") != "true":
+            raise AssertionError("Android 地址搜索页已变化或输入框不可用，停止输入")
+        if is_start:
+            self._assert_origin_search_mode(root)
+        self._assert_passenger_foreground()
+        candidates = self.client(resourceId=resource_id).find_elements()
+        if len(candidates) != 1:
+            raise AssertionError("Android 最新地址搜索框缺失或不唯一，停止输入")
+        field = candidates[0].native
+        if "EditText" not in (field.get_attribute("class") or "") or not field.is_enabled():
+            raise AssertionError("Android 最新地址搜索控件不是可用原生输入框，停止输入")
+        self.client.driver.execute_script(
+            "mobile: replaceElementValue", {"elementId": field.id, "text": value})
 
     def _address_search_closed(self):
         """仅在乘客 App 前台确认搜索页关闭，其他 App 的控件缺失不算选址成功。"""

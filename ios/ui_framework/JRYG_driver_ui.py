@@ -1,24 +1,14 @@
-"""iOS 司机全 UI 流程：打开 App、出车、接单、滑动状态及确认账单。
+"""香港 iOS 乘客端回归使用的司机 UI 状态机。
 
-默认：打开已登录司机 App，点击出车后立即返回。
---inspect：只打开 App 并读取状态，不出车、不接单。
---stop-after bill：通过司机页面接单与滑动，停在账单页，不提交金额。
---stop-after submitted --fare 5：在司机页面提交账单后返回，便于切乘客 App 支付。
---stop-after complete --fare 5：通过 UI 提交账单并等待页面确认已支付（单设备请用双端用例付款）。
-wait_completed：付款后核对本次订单，旧页未支付则返回首页并打开到账详情重新核验。
-滑块首滑未生效时仅在原阶段且无弹窗重试一次，接单和账单不自动重提。
-不调用司机业务 API、不创建 Socket、不加载 token 或会话文件。
-现金收款另须显式传入 --payment cash --cash-collected。
-默认可同设备顺序切换司机/乘客 App；双设备可配置独立 WDA，不并发争用同一设备。
+负责出车、接单、行程推进、账单和同单到账核验，不调用司机业务接口。
+同设备顺序切换司机与乘客 App；双设备使用独立 WDA。
 """
 
 import argparse
 from decimal import Decimal, InvalidOperation
-import logging
 import os
 from pathlib import Path
 import re
-import sys
 import time
 import xml.etree.ElementTree as ET
 
@@ -963,34 +953,3 @@ def parser(wda_url=None):
     result.add_argument("--interval", type=positive, default=2, help="页面轮询间隔")
     result.add_argument("--report-dir", default=str(Path(__file__).resolve().parents[1] / "report/driver_ui"))
     return result
-
-
-def main():
-    """校验测试参数并执行状态机；失败留现场，退出码0/1/130表示成功/失败/中断。"""
-    argument_parser = parser()
-    args = argument_parser.parse_args()
-    if args.mobile and (not args.mobile.isdigit() or len(args.mobile) != 8):
-        argument_parser.error("香港测试手机号必须为8位数字")
-    if args.code and (not args.code.isdigit() or len(args.code) != 6):
-        argument_parser.error("测试验证码必须为6位数字")
-    if args.tail and (not args.tail.isdigit() or len(args.tail) != 4):
-        argument_parser.error("乘客尾号必须为4位数字")
-    if args.car_type == "meter" and args.stop_after in ("submitted", "complete") and args.fare is None and not args.inspect:
-        argument_parser.error("打表完整账单流程必须显式传入 --fare")
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    wda.HTTP_TIMEOUT = 20
-    flow = DriverUIFlow(args)
-    try:
-        flow.run()
-        return 0
-    except KeyboardInterrupt:
-        LOG.warning("运行已停止；未取消订单、未收车，请检查司机 App 当前状态")
-        return 130
-    except Exception as exc:
-        LOG.error("司机端流程失败：%s", exc)
-        flow.snapshot("failed")
-        return 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())
