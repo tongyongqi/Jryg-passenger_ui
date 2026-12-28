@@ -202,6 +202,12 @@ def click_bound_pay_now(subject, tag, deadline):
         subject._alipay_next_visual_probe = 0
         logger.info("【%s】已单次点击蒙层下非付款标题，尝试收起 vivo 浮层；未使用返回键，仍需重新核验结果及页面", tag)
         return False
+    if prepaid:
+        previous = getattr(subject, "_prepaid_expected_order_no", None)
+        if previous not in (None, order_no):
+            raise RuntimeError("Alipay 预付关联订单号发生变化，停止，不再次点击")
+        # 只作为乘客侧派单关联线索，不写入已接单凭据。
+        subject._prepaid_expected_order_no = order_no
     x, y, button_width, button_height = second["bounds"]
     try:
         subject.client.click(int((x + button_width / 2) * width), int((y + button_height / 2) * height))

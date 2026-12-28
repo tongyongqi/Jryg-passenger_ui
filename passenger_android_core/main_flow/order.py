@@ -708,12 +708,13 @@ class AndroidOrderMixin(AndroidPassengerMixin, AndroidPaymentMixin, AndroidUIBas
             self._android_finish_blocking_order(tag)
         if not set(getattr(self, "_completed_orders_before_run", set())) - completed_before:
             raise RuntimeError("旧单详情跳转后尚无新增完成且已支付证据，停止，不重新呼叫")
+        if not self._passenger_home_without_order(self._passenger_root()):
+            raise RuntimeError("遗留订单处理后未确认无阻断首页，禁止重新呼叫")
         if rejected_call:
-            if not self._is_passenger_home(self._passenger_root()):
-                raise RuntimeError("遗留订单处理后未确认首页，禁止重新呼叫")
             self._call_submission_started = False
             self._blocked_call_has_no_new_order = False
             self._blocking_order_recovered_for_call = True
+            self._android_charter_notice_acknowledged = False
             LOG.info("【%s】旧单已完成且已支付，本次呼叫因旧单被拒绝，允许重新准备新订单", tag)
             return "blocking_order_completed"
         return None
@@ -722,17 +723,8 @@ class AndroidOrderMixin(AndroidPassengerMixin, AndroidPaymentMixin, AndroidUIBas
         self._assert_passenger_foreground()
         self.client.driver.back()
 
-        def home_ready():
-            root = self._passenger_root()
-            nodes = visible_nodes(root)
-            labels = [node_text(node) for node in nodes]
-            if any(keyword in text for text in labels for keyword in
-                   (*E.ORDER_CANCELLED_KEYWORDS, *E.PAYMENT_UNCONFIRMED_KEYWORDS,
-                    *E.ORDER_FINISHED_LABELS, "未完成", "確認支付", "确认支付", "訂單編號", "订单编号")):
-                return False
-            return self._is_passenger_home(root)
-
-        self._wait(home_ready, f"{reason}单次返回后未确认首页，禁止重新下单或支付", timeout=10)
+        self._wait(lambda: self._passenger_home_without_order(self._passenger_root()),
+                   f"{reason}单次返回后未确认无阻断首页，禁止重新下单或支付", timeout=10)
 
     def _clear_waiting_order(self, tag):
         """优先核验旧完单与付款、取消终态，不把订单编号当作待支付证据。"""
@@ -768,23 +760,8 @@ class AndroidOrderMixin(AndroidPassengerMixin, AndroidPaymentMixin, AndroidUIBas
             self._android_return_terminal_home("旧完单")
             return None
         if any(keyword in text for text in texts for keyword in E.ORDER_CANCELLED_KEYWORDS):
-            if getattr(self, "_prepayment_submission_started", False):
-                raise RuntimeError("本次预付后订单已取消，退款未核对，禁止重新下单付款")
-            LOG.info("【%s】遗留订单已取消，仅返回首页，不操作司机或付款", tag)
-            self._assert_passenger_foreground()
-            self.client.driver.back()
-
-            def home_ready():
-                root = self._passenger_root()
-                labels = [node.get("label", "") for node in visible_nodes(root)]
-                if any(keyword in text for text in labels for keyword in
-                       (*E.ORDER_CANCELLED_KEYWORDS, *E.PAYMENT_UNCONFIRMED_KEYWORDS,
-                        "未完成", "確認支付", "确认支付")):
-                    return False
-                return self._is_passenger_home(root)
-
-            self._wait(home_ready, "已取消订单单次返回后未确认首页，禁止重新下单或支付", timeout=10)
-            return None
+            # 项目暂无已验证的取消单账务查询。取消文案不能证明未扣款或已退款。
+            raise RuntimeError(f"{tag}: 遗留订单显示已取消或超时，但未核验未扣款或退款到账，禁止创建新单")
         # 检测到"未完成订单"弹窗
         if any("未完成" in text and ("訂單" in text or "订单" in text) for text in texts):
             LOG.info("【%s】检测到未完成订单弹窗", tag)
@@ -794,39 +771,44 @@ class AndroidOrderMixin(AndroidPassengerMixin, AndroidPaymentMixin, AndroidUIBas
             LOG.info("【%s】检测到进行中订单详情页", tag)
             return "ongoing_order"
         # 检测到支付/费用页（也属于进行中订单）
-        blocked = ("確認支付", "确认支付", "費用明細", "费用明细", "訂單編號", "订单编号")
+        blocked = ("確認支付", "确认支付", "費用明細", "费用明细", "訂單編號", "订单编号",
+                   "確認賬單中", "确认账单中", "等待司機確認賬單", "等待司机确认账单",
+                   *E.PREPAID_ORDER_CONFIRMED_KEYWORDS, "正在為您呼叫", "正在为您呼叫")
         if any(keyword in text for text in texts for keyword in blocked):
             LOG.info("【%s】检测到待支付/费用页", tag)
             return "ongoing_order"
         return None
 
     def _ui_cleanup_ongoing_order(self, tag):
-        """UI清理进行中订单，返回 ongoing_order 或 None。"""
-        # 检测 bill_pending（司机未确认账单）的订单详情页，先通过司机API确认账单
-        texts = self._android_get_all_texts(self.client)
-        bill_pending_keywords = ("確認賬單中", "确认账单中", "等待司機確認賬單", "等待司机确认账单")
-        if any(any(kw in t for kw in bill_pending_keywords) for t in texts):
-            LOG.info("【%s】检测到司机未确认账单的遗留订单，尝试司机API确认账单", tag)
-            self._cleanup_bill_pending_order(tag)
-            texts = self._android_get_all_texts(self.client)
+        """识别并保留旧单现场，再由阶段 0 统一验证同单终态。"""
+        from passenger_android_core.JRYG_alipay_visual import BROWSER_PACKAGES
 
-        # 仅在页面确实显示登录页特征时才执行登录
-        login_keywords = ("登錄", "登录", "手機號", "手机号", "獲取驗證碼", "获取验证码",
-                          "請輸入手機號", "请输入手机号", "Login", "login")
-        is_login_page = any(any(kw in t for kw in login_keywords) for t in texts)
-        if is_login_page:
-            LOG.info("【%s】检测到登录页，执行登录", tag)
-            if not self.ensure_passenger_login(tag):
-                raise RuntimeError("安卓乘客登录未核验，未处理遗留订单")
-        else:
-            LOG.info("【%s】当前已登录，跳过登录检查", tag)
+        if self.client.driver.current_package in BROWSER_PACKAGES:
+            raise RuntimeError("乘客设备停在浏览器，旧订单付款状态待核对，禁止自动离开或创建新单")
+        self._login_activate_app()
+        page, _ = self._login_snapshot()
+        if page in ("privacy", "permission_intro", "permission", "guide", "advertisement"):
+            self.prepare_passenger_app(tag, launch=False)
+        elif page in ("permission_unknown", "obstruction"):
+            raise RuntimeError("乘客页存在未识别遮挡，禁止创建新单")
+        texts = self._android_get_all_texts(self.client)
+        if any(keyword in text for text in texts for keyword in
+               (*E.PAYMENT_UNCONFIRMED_KEYWORDS, *E.ORDER_CANCELLED_KEYWORDS)):
+            return self._clear_waiting_order(tag)
+        if self._android_is_login_page() and not self.ensure_passenger_login(tag):
+            raise RuntimeError("安卓乘客登录未核验，未处理遗留订单")
+        texts = self._android_get_all_texts(self.client)
+        if any(keyword in text for text in texts for keyword in
+               (*E.PAYMENT_UNCONFIRMED_KEYWORDS, *E.ORDER_CANCELLED_KEYWORDS)):
+            return self._clear_waiting_order(tag)
         if any(text.strip() in ("溫馨提示", "温馨提示") for text in texts):
             self._android_dismiss_charter_order_notice(tag)
         texts = self._android_get_all_texts(self.client)
         if any("未完成" in text and ("訂單" in text or "订单" in text) for text in texts):
             return self._android_handle_unfinished_order_popup(tag)
-        else:
-            return self._clear_waiting_order(tag)
+        if self._android_open_home_order_card(tag):
+            self._android_dismiss_charter_order_notice(tag)
+        return self._clear_waiting_order(tag)
 
     def _android_finish_blocking_order(self, tag):
         """完成详情中明确的遗留未支付单，到账及首页均确认后才清除旧单作用域。"""
@@ -885,10 +867,11 @@ class AndroidOrderMixin(AndroidPassengerMixin, AndroidPaymentMixin, AndroidUIBas
                     or type(proof.get("order_status")) is not int or proof["order_status"] != 8
                     or type(proof.get("pay_status")) is not int or proof["pay_status"] != 1):
                 raise RuntimeError("遗留订单同单到账证据无效，停止，不重新下单")
-            if not self._is_passenger_home(self._passenger_root()):
+            root = self._passenger_root()
+            if not self._is_passenger_home(root):
                 self._android_return_terminal_home("遗留订单付款完成")
-            if not self._is_passenger_home(self._passenger_root()):
-                raise RuntimeError("遗留订单已付但尚未确认首页，停止，不重新下单")
+            if not self._passenger_home_without_order(self._passenger_root()):
+                raise RuntimeError("遗留订单已付但尚未确认无阻断首页，停止，不重新下单")
             before = set(getattr(self, "_completed_orders_before_run", set()))
             before.add(order_no)
             self._completed_orders_before_run = before
