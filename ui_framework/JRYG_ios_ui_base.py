@@ -1561,10 +1561,45 @@ class iOSBase(HKIOSPaymentMixin):
             logger.info(f"  >> [{tag}] 物理坐标点击确认支付并呼叫")
         time.sleep(2)
 
+    def _ios_locate_bank_field(self, tag, placeholders, anchor, wait_seconds=15):
+        """只读定位银行卡字段；系统浮层遮挡时有限次只读等待恢复，不重点击。"""
+        from ui_framework.JRYG_ios_payment import (anchored_bank_field, BankFieldForegroundPendingError,
+                                                  BankFieldVerificationError, BANK_FOREGROUND_PENDING_MAX_READS)
+
+        deadline = time.monotonic() + wait_seconds
+        foreground_reads = 0
+        while True:
+            source = self._ios_get_source_xml()
+            root = ET.fromstring(source)
+            try:
+                node = anchored_bank_field(root, placeholders, anchor)
+            except BankFieldForegroundPendingError:
+                foreground_reads += 1
+                if foreground_reads > BANK_FOREGROUND_PENDING_MAX_READS:
+                    raise BankFieldVerificationError("foreground_changed") from None
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(min(0.5, max(0, deadline - time.monotonic())))
+                continue
+            except BankFieldVerificationError as exc:
+                # 树内未找到乘客 App 节点：按系统真实前台 App 复核，
+                # 确认仅是 WDA 树被系统浮层劫持后才允许等待恢复。
+                if (exc.reason != "foreground_changed"
+                        or self._ios_active_bundle() != E.PASSENGER_BUNDLE_ID):
+                    raise
+                foreground_reads += 1
+                if foreground_reads > BANK_FOREGROUND_PENDING_MAX_READS:
+                    raise BankFieldVerificationError("foreground_changed") from None
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(min(0.5, max(0, deadline - time.monotonic())))
+                continue
+            return source, root, node
+
     def _ios_fill_bank_card_form(self, tag):
         """唯一信用卡表单内按标签填写；字段及付款只尝试一次，未知响应不重提。"""
         from ui_framework.JRYG_ios_payment import (BANK_CARD_FIELD_LABELS, bank_submit_button, bank_button_amount,
-                                                  anchored_bank_field, bank_keyboard_done, bank_form_diagnostic,
+                                                  bank_keyboard_done, bank_form_diagnostic,
                                                   payment_node_xpath, payment_node_bounds, BankFieldVerificationError)
 
         if (getattr(self, "_bank_form_attempted", False) is True
@@ -1586,9 +1621,7 @@ class iOSBase(HKIOSPaymentMixin):
             phase = "field_lookup"
             source = ""
             try:
-                source = self._ios_get_source_xml()
-                root = ET.fromstring(source)
-                node = anchored_bank_field(root, placeholders, anchor)
+                source, root, node = self._ios_locate_bank_field(tag, placeholders, anchor)
                 xpath = payment_node_xpath(root, node)
                 fields = self.client(xpath=xpath).find_elements()
                 if len(fields) != 1 or not fields[0].id or not fields[0].displayed or not fields[0].enabled:

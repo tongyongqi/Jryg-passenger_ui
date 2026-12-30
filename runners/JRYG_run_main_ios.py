@@ -127,6 +127,8 @@ def validate_order_resolution(value):
 def check_batch_result(row, result_file, completed_orders):
     """核验单例文件和唯一完成凭据；失败原因分类重建，不透传异常或子例原文。"""
     row.update(retry_safe=False, blocks_new_orders=False, order_resolution=None)
+    # 非订单用例（如设置页）不需要完成订单凭据，只看退出码
+    is_non_order = "settings" in str(row.get("case", ""))
     try:
         result = json.loads(result_file.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -179,6 +181,10 @@ def check_batch_result(row, result_file, completed_orders):
             if row["exit_code"] != 0 or result["exit_code"] != 0 or failures:
                 row["exit_code"] = row["exit_code"] or result["exit_code"] or 1
                 row["reason_code"] = failures[0]["reason_code"] if failures else "child_failed"
+            elif is_non_order:
+                # 非订单用例：退出码为0且无失败即视为通过，不检查订单凭据
+                row.update(status="passed")
+                return
             elif row["blocks_new_orders"]:
                 row["reason_code"] = "completion_gate"
             elif (len(records) != 1 or not isinstance(records[0], dict)
@@ -209,6 +215,7 @@ class CompletedOrderGate:
         self.retry_reopen_app = retry_reopen_app
         self.order_resolution = None
         self.blocks_new_orders = False
+        self.is_non_order = False  # 非订单用例（如设置页）不检查订单完成凭据
 
     def capture_failure_resolution(self, instance, error_type):
         if error_type in ("PassengerExistingOrderError", "DriverExistingOrderError"):
@@ -244,7 +251,18 @@ class CompletedOrderGate:
             self.failures.append(failure_detail("runner", reason_code="interrupted"))
 
     def pytest_collection_finish(self, session):
-        if len(session.items) != 1:
+        items = session.items
+        # 设置页等非订单用例（不继承 TestOrderBase）允许一次收集多个测试
+        non_order_items = [item for item in items
+                           if not any(getattr(cls, "__name__", "") == "TestOrderBase"
+                                      for cls in type(item.instance).__mro__)]
+        if not items:
+            self.failures.append(failure_detail("collection", reason_code="collection"))
+            raise pytest.UsageError("用例收集结果为空，请检查用例文件是否存在且可收集")
+        if len(items) == len(non_order_items):
+            # 全部是非订单用例（如设置页），不触发"恰好一个订单用例"限制
+            return
+        if len(items) != 1:
             self.failures.append(failure_detail("collection", reason_code="collection"))
             raise pytest.UsageError("批量每轮必须执行恰好一个订单用例，禁止空选择或多用例混跑")
 
@@ -327,6 +345,11 @@ class CompletedOrderGate:
             item.instance.batch_new_order_only = True
             item.instance.batch_retry = self.retry_reopen_app
         outcome = yield
+        # 非订单用例（不继承 TestOrderBase，如设置页）跳过订单完成凭据检查
+        is_non_order = not any(getattr(cls, "__name__", "") == "TestOrderBase"
+                               for cls in type(item.instance).__mro__) if item.instance else False
+        if is_non_order:
+            return
         if outcome.excinfo is not None:
             return
         instance = item.instance
@@ -554,8 +577,9 @@ def run_batch(case_files, extra_args, *, run_case=None, report_dir=None, platfor
 
 
 def batch_order(case_files):
-    """包车两渠道在前，打表线上支付在后，现金最后；网约车经济型在打表之后。"""
+    """设置页三条前置验证在前，包车两渠道次之，打表线上支付在后，现金最后；网约车经济型在打表之后。"""
     names = (
+        "JRYG_test_ios_settings.py",
         "JRYG_test_ios_charter_alipay_order.py",
         "JRYG_test_ios_charter_bankcard_order.py",
         "JRYG_test_ios_meter_epayment_alipay_order.py",
@@ -655,8 +679,10 @@ def run_tests(argv=None):
         report_file = str(Path(options.report_file).resolve())
 
     # 收集所有 iOS 专用测试文件（cases/ 目录下 JRYG_test_ios_*.py）
-    # 参数化下单用例（车型 × 支付方式组合）
+    # 设置页三条前置验证 + 参数化下单用例（车型 × 支付方式组合）
     ios_test_files = [
+        # 设置页前置验证：邮箱保存回读、隐私中心协议阅读、平台协议及规则阅读
+        os.path.join(BASE_DIR, "cases", "JRYG_test_ios_settings.py"),
         # 打錶的士：現金 / 電子支付后付（Alipay HK、银行卡）
         os.path.join(BASE_DIR, "cases", "JRYG_test_ios_meter_cash_order.py"),
         os.path.join(BASE_DIR, "cases", "JRYG_test_ios_meter_epayment_bankcard_order.py"),
@@ -725,6 +751,8 @@ def run_tests(argv=None):
         print(f"输出香港 iOS UI 测试报告: {report_file}")
 
     gate = CompletedOrderGate(retry_reopen_app=options.retry_reopen_app) if options.batch_result and not read_only else None
+    if gate is not None:
+        gate.is_non_order = any("settings" in Path(f).name for f in existing_files)
     capture = None
     plugins = [gate] if gate is not None else []
     if api_config is not None and api_config.get("enabled"):
@@ -745,9 +773,12 @@ def run_tests(argv=None):
     if gate is not None:
         if gate.interrupted:
             exit_code = 130
-        if exit_code == 0 and (len(gate.completed_orders) != 1 or gate.failures):
+        if exit_code == 0 and not gate.is_non_order and (len(gate.completed_orders) != 1 or gate.failures):
             exit_code = 1
             print("[失败] 用例被跳过、存在阶段失败或没有完成订单，保存结果；父进程核验订单状态后决定是否停止批次。")
+        elif exit_code == 0 and gate.is_non_order and gate.failures:
+            exit_code = 1
+            print("[失败] 非订单用例存在阶段失败，保存结果。")
         if exit_code != 0 and not gate.failures:
             gate.failures.append(failure_detail("runner", reason_code="child_failed"))
         result_file = Path(options.batch_result)

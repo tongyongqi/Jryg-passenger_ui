@@ -65,7 +65,7 @@ def main(argv: Optional[Sequence[str]] = None, *, manual_run: bool = False) -> i
         print("香港乘客端iOS：只跑上次批次失败的场景", flush=True)
         batch_arg = "--retry-failed"
     else:
-        print("香港乘客端iOS：包车两例 + 打表三例 + 网约车两例（共七例）", flush=True)
+        print("香港乘客端iOS：设置页三例 + 包车两例 + 打表三例 + 网约车两例（共十例）", flush=True)
         batch_arg = "--batch"
     print("乘客端 UI 下单与支付，司机按 driver_api.enabled 配置使用接口辅助；仅确认安全的失败可重试，不重复付款。", flush=True)
     print("请连接USB并信任开发者证书；会检测锁屏并尝试解锁，密码锁无法自动通过时请手动解锁。", flush=True)

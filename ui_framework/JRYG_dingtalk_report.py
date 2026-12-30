@@ -18,6 +18,7 @@ import requests
 
 KEYCHAIN_SERVICE = "jryg-hk-ios:dingtalk"
 CASE_LABELS = {
+    "JRYG_test_ios_settings.py": "设置｜邮箱·隐私·协议",
     "JRYG_test_ios_charter_alipay_order.py": "包車的士｜Alipay HK",
     "JRYG_test_ios_charter_bankcard_order.py": "包車的士｜信用卡/扣帳卡",
     "JRYG_test_ios_meter_cash_order.py": "打錶的士｜現金",

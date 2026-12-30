@@ -2446,3 +2446,281 @@ def test_wallet_auth_refund_loading_blocks_residual_success_and_pay_now(text, ex
     assert page["state"] == expected
     assert page["channel_success"] is False
     assert page["pay_nodes"] == []
+
+
+# ==================== 2026-12-21 批量第七例：通知横幅导致前台身份抖动 ====================
+# 现场：网约车经济型+信用卡，填完月/年后填 CVV 阶段报 foreground_changed。
+# 截图显示乘客 App 仍在前台（表单、已填卡号/有效期、CVV 聚焦框、数字键盘均在），
+# 顶部叠加 QQ 浏览器通知横幅；WDA 在横幅可见时返回通知宿主的树，根 bundleId 变。
+
+def banner_page(host_bundle="com.tencent.mqq"):
+    """模拟通知横幅可见时 WDA 返回的页面树：根为通知宿主，树内含乘客 App 节点。"""
+    root = ET.Element("XCUIElementTypeApplication", bundleId=host_bundle,
+                      visible="true", enabled="true", x="0", y="0", width="393", height="852")
+    banner = node(root, "Other", x="0", y="60", width="393", height="160")
+    node(banner, "StaticText", "QQ 浏览器")
+    node(banner, "StaticText", "1个通知")
+    node(banner, "Button", "现在")
+    # 乘客 App 仍在前台，其视图仍在树内（与现场截图一致）。
+    passenger = node(root, "Other", x="0", y="0", width="393", height="852")
+    passenger.set("bundleId", PASSENGER_BUNDLE_ID)
+    web = node(passenger, "WebView", x="0", y="0", width="393", height="852")
+    for index, label in enumerate(("卡號", "月 / 年", "CVV 碼", "持卡人姓名")):
+        row = node(web, "Other")
+        node(row, "StaticText", label)
+        node(row, "TextField", placeholderValue=label, x="40", y=str(100 + index * 60),
+             width="300", height="25")
+    node(web, "Button", "請支付 HK$ 21.00")
+    return root
+
+
+def other_app_page():
+    """模拟用户真的切到另一款 App：树内完全没有乘客 App 节点。"""
+    root = ET.Element("XCUIElementTypeApplication", bundleId="com.example.other",
+                      visible="true", enabled="true", x="0", y="0", width="393", height="852")
+    body = node(root, "Other")
+    node(body, "StaticText", "另一个应用")
+    return root
+
+
+def test_banner_tree_with_passenger_nodes_is_recoverable_foreground_pending():
+    # 基线：根 bundleId 变了但树内仍有乘客 App 节点 → 判定为可恢复的浮层抖动。
+    root = banner_page()
+    anchor = card_page()
+    error = payment.bank_foreground_verification_error(root, anchor.get("bundleId"))
+    assert isinstance(error, payment.BankFieldForegroundPendingError)
+    assert error.reason == "foreground_changed"
+
+
+def test_other_app_tree_without_passenger_nodes_is_hard_failure():
+    # 反向回归：真的切到别的 App → 立即硬失败，不做只读等待。
+    root = other_app_page()
+    anchor = card_page()
+    error = payment.bank_foreground_verification_error(root, anchor.get("bundleId"))
+    assert isinstance(error, payment.BankFieldVerificationError)
+    assert not isinstance(error, payment.BankFieldForegroundPendingError)
+    assert error.reason == "foreground_changed"
+
+
+def test_same_bundle_never_reports_foreground_error():
+    anchor = card_page()
+    assert payment.bank_foreground_verification_error(anchor, anchor.get("bundleId")) is None
+
+
+@pytest.fixture
+def banner_focus_case(monkeypatch):
+    """聚焦复核阶段：先读到通知横幅树，再恢复到正常乘客树。"""
+    normal = card_page()
+    banner = banner_page()
+    ui = iOSBase()
+    ui.client = Mock()
+    live = Mock(id="offline-cvv", displayed=True, enabled=True)
+    ui.client.return_value.find_elements.return_value = [live]
+    reads = {"count": 0}
+
+    def source():
+        reads["count"] += 1
+        return ET.tostring(banner if reads["count"] <= 1 else normal, encoding="unicode")
+
+    ui._ios_get_source_xml = Mock(side_effect=source)
+    ui._ios_active_bundle = Mock(return_value=PASSENGER_BUNDLE_ID)
+    anchor = normal
+    xpath = payment.payment_node_xpath(anchor, list(anchor.iter("XCUIElementTypeTextField"))[2])
+    return ui, normal, banner, anchor, xpath, live, reads
+
+
+def test_focus_recheck_survives_banner_and_continues_without_retap(banner_focus_case):
+    # 回归：横幅抖动后只读恢复即可继续，不重复点击字段、不重复输入。
+    ui, normal, banner, anchor, xpath, live, reads = banner_focus_case
+    result = ui._ios_wait_bank_field_focus("offline", payment.BANK_CARD_FIELD_LABELS[2], anchor, xpath, live.id)
+    assert result is live
+    assert reads["count"] >= 2
+    assert ui._bank_focus_state["reads"] >= 2
+    live.tap.assert_not_called(); live.clear_text.assert_not_called(); live.set_text.assert_not_called()
+
+
+def test_focus_recheck_banner_recovery_never_asks_active_app_twice(banner_focus_case):
+    # 树内含乘客 App 节点时直接判定可恢复，无需再查系统前台 App。
+    ui, normal, banner, anchor, xpath, live, reads = banner_focus_case
+    ui._ios_wait_bank_field_focus("offline", payment.BANK_CARD_FIELD_LABELS[2], anchor, xpath, live.id)
+    ui._ios_active_bundle.assert_not_called()
+
+
+def test_focus_recheck_other_app_with_passenger_foreground_waits_then_fails():
+    # 树内没有乘客 App 节点，但系统真实前台仍是乘客 App（横幅劫持 WDA 树）：
+    # 允许有界只读等待；始终不恢复则仍以 foreground_changed 硬失败。
+    normal = card_page()
+    other = other_app_page()
+    ui = iOSBase()
+    ui.client = Mock()
+    live = Mock(id="offline-cvv", displayed=True, enabled=True)
+    ui.client.return_value.find_elements.return_value = [live]
+    ui._ios_get_source_xml = Mock(side_effect=lambda: ET.tostring(other, encoding="unicode"))
+    ui._ios_active_bundle = Mock(return_value=PASSENGER_BUNDLE_ID)
+    xpath = payment.payment_node_xpath(normal, list(normal.iter("XCUIElementTypeTextField"))[2])
+    with pytest.raises(payment.BankFieldVerificationError, match="^foreground_changed$"):
+        ui._ios_wait_bank_field_focus("offline", payment.BANK_CARD_FIELD_LABELS[2], normal, xpath, live.id,
+                                      wait_seconds=30)
+    assert ui._bank_focus_state["foreground_reads"] > 1
+    live.tap.assert_not_called(); live.set_text.assert_not_called()
+
+
+def test_focus_recheck_other_app_and_foreground_left_is_immediate_failure():
+    # 真切换到别的 App（系统前台也不是乘客 App）→ 立即硬失败，不做多余只读重读。
+    normal = card_page()
+    other = other_app_page()
+    ui = iOSBase()
+    ui.client = Mock()
+    live = Mock(id="offline-cvv", displayed=True, enabled=True)
+    ui.client.return_value.find_elements.return_value = [live]
+    ui._ios_get_source_xml = Mock(side_effect=lambda: ET.tostring(other, encoding="unicode"))
+    ui._ios_active_bundle = Mock(return_value="com.example.other")
+    xpath = payment.payment_node_xpath(normal, list(normal.iter("XCUIElementTypeTextField"))[2])
+    with pytest.raises(payment.BankFieldVerificationError, match="^foreground_changed$"):
+        ui._ios_wait_bank_field_focus("offline", payment.BANK_CARD_FIELD_LABELS[2], normal, xpath, live.id)
+    assert ui._bank_focus_state["reads"] == 1
+    ui.client.assert_not_called()
+
+
+def test_locate_bank_field_recovers_from_banner_without_tapping():
+    # field_lookup 阶段同样只读等待恢复，不点击、不输入。
+    normal = card_page()
+    banner = banner_page()
+    ui = iOSBase()
+    ui.client = Mock()
+    reads = {"count": 0}
+
+    def source():
+        reads["count"] += 1
+        return ET.tostring(banner if reads["count"] <= 1 else normal, encoding="unicode")
+
+    ui._ios_get_source_xml = Mock(side_effect=source)
+    ui._ios_active_bundle = Mock(return_value=PASSENGER_BUNDLE_ID)
+    source_xml, root, node = ui._ios_locate_bank_field("offline", payment.BANK_CARD_FIELD_LABELS[2], normal)
+    assert node is not None
+    assert reads["count"] >= 2
+    ui.client.assert_not_called()
+
+
+def test_locate_bank_field_real_switch_is_immediate_failure():
+    normal = card_page()
+    other = other_app_page()
+    ui = iOSBase()
+    ui.client = Mock()
+    ui._ios_get_source_xml = Mock(side_effect=lambda: ET.tostring(other, encoding="unicode"))
+    ui._ios_active_bundle = Mock(return_value="com.example.other")
+    with pytest.raises(payment.BankFieldVerificationError, match="^foreground_changed$"):
+        ui._ios_locate_bank_field("offline", payment.BANK_CARD_FIELD_LABELS[2], normal)
+    ui.client.assert_not_called()
+
+
+def test_bank_form_diagnostic_separates_system_overlay_from_untrusted():
+    # 诊断分类：树内含乘客 App 节点 → system_overlay（横幅叠加，可恢复）；
+    # 树内不含 → untrusted（真实切换），便于下次直接定位横幅。
+    overlay = payment.bank_form_diagnostic(ET.tostring(banner_page("com.tencent.mqq"), encoding="unicode"))
+    assert overlay["bundle"] == "system_overlay" and overlay["state"] == "not_ready"
+    other = payment.bank_form_diagnostic(ET.tostring(other_app_page(), encoding="unicode"))
+    assert other["bundle"] == "untrusted" and other["state"] == "not_ready"
+
+
+def test_bank_form_diagnostic_untrusted_when_driver_app_takes_over():
+    # 司机端抢占乘客端属于真实切换，诊断必须标为 untrusted 便于区分。
+    driver = ET.Element("XCUIElementTypeApplication", bundleId="com.sunlightmobility.driver")
+    node(driver, "Other")
+    diagnostic = payment.bank_form_diagnostic(ET.tostring(driver, encoding="unicode"))
+    assert diagnostic["bundle"] == "untrusted"
+
+
+# ==================== 2026-12-30 定时任务连续失败：行程结束详情页返回首页 ====================
+# 现场：包車價的士+Alipay HK（12-29、12-30 连续两次失败）。
+# 截图 payment_back_home_unconfirmed.png 显示停在「行程結束」详情页：
+# 该页只有地图浮层返回键 slm_icon_navi_arrow_left，且无底部 Tab 栏。
+# 点它回到「我的行程」列表页后，列表页的返回键是导航栏内的 slm base back arrow，
+# 原实现不认这个 name，于是卡在列表页等满 10 秒抛 TimeoutError。
+
+def ended_detail_page():
+    """行程结束详情页：仅地图浮层返回键，无底部 Tab 栏。"""
+    root = ET.Element("XCUIElementTypeApplication", bundleId=PASSENGER_BUNDLE_ID)
+    node(root, "StaticText", "行程結束")
+    node(root, "StaticText", "訂單編號 26C6THHWECQ2")
+    node(root, "Image", name="slm_icon_navi_arrow_left", x="10", y="30", width="30", height="30")
+    return root
+
+
+def trip_list_page():
+    """我的行程列表页：返回键在导航栏内，名为 slm base back arrow，无底部 Tab 栏。"""
+    root = ET.Element("XCUIElementTypeApplication", bundleId=PASSENGER_BUNDLE_ID)
+    bar = node(root, "NavigationBar", "我的行程")
+    node(bar, "Button", "返回", name="slm base back arrow", x="10", y="30", width="30", height="30")
+    table = node(root, "Table")
+    node(node(table, "Cell"), "StaticText", "已完成")
+    return root
+
+
+def mine_page_with_home_tab():
+    """我的页：带底部 Tab 栏的首頁标签。"""
+    root = ET.Element("XCUIElementTypeApplication", bundleId=PASSENGER_BUNDLE_ID)
+    node(root, "StaticText", "我的")
+    node(root, "StaticText", "標籤頁欄")
+    node(root, "StaticText", "首頁", x="30", y="780", width="80", height="40")
+    return root
+
+
+def test_back_to_home_walks_ended_detail_to_list_to_mine_to_home():
+    """完整返回链：详情页→列表页→我的页→首页，各级只点一次原生返回/首页入口。"""
+    ui = iOSBase()
+    ui.client = Mock()
+    control = Mock(id="native-nav", displayed=True, enabled=True)
+    state = {"page": "detail"}
+    order = ["detail", "list", "mine", "home"]
+
+    def source():
+        page = {"detail": ended_detail_page, "list": trip_list_page,
+                "mine": mine_page_with_home_tab, "home": native_home_xml}[state["page"]]()
+        return page if isinstance(page, str) else ET.tostring(page, encoding="unicode")
+
+    def tap():
+        state["page"] = order[order.index(state["page"]) + 1]
+
+    ui._ios_get_source_xml = Mock(side_effect=source)
+    ui._ios_screenshot = Mock()
+    control.tap.side_effect = tap
+    ui.client.return_value.find_elements.return_value = [control]
+    assert ui._ios_back_to_home("offline") is True
+    assert control.tap.call_count == 3
+    assert state["page"] == "home"
+    ui.client.click.assert_not_called()
+
+
+def test_back_to_home_uses_navigation_bar_back_arrow_on_trip_list():
+    """行程列表页必须认导航栏内的 slm base back arrow，否则卡死到超时。"""
+    ui = iOSBase()
+    ui.client = Mock()
+    control = Mock(id="list-back", displayed=True, enabled=True)
+    state = {"page": "list"}
+
+    def source():
+        page = {"list": trip_list_page, "home": native_home_xml}[state["page"]]()
+        return page if isinstance(page, str) else ET.tostring(page, encoding="unicode")
+
+    ui._ios_get_source_xml = Mock(side_effect=source)
+    ui._ios_screenshot = Mock()
+    control.tap.side_effect = lambda: state.update(page="home")
+    ui.client.return_value.find_elements.return_value = [control]
+    assert ui._ios_back_to_home("offline") is True
+    assert control.tap.call_count == 1
+
+
+def test_back_to_home_ended_detail_without_list_back_never_guesses_coordinates():
+    """详情页返回后仍是同一页且无 Tab 栏：只读等待到超时，不猜坐标、不重复点击。"""
+    root = ended_detail_page()
+    ui = iOSBase()
+    ui.client = Mock()
+    control = Mock(id="detail-back", displayed=True, enabled=True)
+    ui.client.return_value.find_elements.return_value = [control]
+    ui._ios_get_source_xml = Mock(return_value=ET.tostring(root, encoding="unicode"))
+    ui._ios_screenshot = Mock()
+    with pytest.raises(TimeoutError, match="首页未确认"):
+        ui._ios_back_to_home("offline")
+    assert control.tap.call_count == 1
+    ui.client.click.assert_not_called()

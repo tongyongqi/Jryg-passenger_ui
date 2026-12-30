@@ -50,6 +50,14 @@ class BankFieldAvailabilityPendingError(BankFieldVerificationError):
     """已填卡号暂时禁用；其余锚点校验已通过，但不得返回可操作字段。"""
 
 
+class BankFieldForegroundPendingError(BankFieldVerificationError):
+    """系统浮层（通知横幅等）临时遮挡导致前台身份抖动；允许有界只读等待。"""
+
+
+# 前台身份抖动最多允许的只读重读次数；超过即以 foreground_changed 硬失败。
+BANK_FOREGROUND_PENDING_MAX_READS = 5
+
+
 PAYMENT_CONTROL_TYPES = ("XCUIElementTypeButton", "XCUIElementTypeStaticText", "XCUIElementTypeLink")
 
 
@@ -632,12 +640,41 @@ def bank_inert_webview_signature(web, form, parents):
     return tuple(signature)
 
 
+def bank_tree_holds_passenger_app(root):
+    """页面树内是否仍含乘客 App 节点。
+
+    系统推送横幅属于 SpringBoard 层，会叠加在乘客 App 之上；WDA 在横幅可见时
+    返回包含通知层的页面树，根节点 bundleId 变为通知宿主，但树内仍带乘客 App
+    节点。此时乘客 App 仍在前台可交互，属瞬时抖动，可有界只读等待恢复。
+    """
+    from ui_framework.JRYG_ios_ui_elements import PASSENGER_BUNDLE_ID
+
+    return any(node.get("bundleId") == PASSENGER_BUNDLE_ID for node in root.iter())
+
+
+def bank_foreground_verification_error(root, anchor_bundle):
+    """前台身份不一致时判定是可恢复浮层抖动还是真实切换。
+
+    单看根节点 bundleId 无法区分"通知横幅遮挡"与"用户手动切换 App"：横幅
+    出现时 WDA 会返回通知宿主的树。判定依据是树内是否仍含乘客 App 节点——
+    含则乘客 App 仍在前台（浮层遮挡，可恢复）；不含则乘客 App 真的离开前台
+    （真实切换，立即硬失败）。
+    """
+    live_bundle = root.get("bundleId")
+    if live_bundle == anchor_bundle:
+        return None
+    if bank_tree_holds_passenger_app(root):
+        return BankFieldForegroundPendingError("foreground_changed")
+    return BankFieldVerificationError("foreground_changed")
+
+
 def anchored_bank_field(root, labels, anchor, *, completed_roles=()):
     """沿完整锚点定位；默认严格拒绝禁用，仅已填卡号→月/年可报告只读等待。"""
     form, nodes, _ = bank_card_context(anchor)
     expected_fields = [labelled_bank_field(anchor, role) for role in BANK_CARD_FIELD_LABELS]
-    if root.get("bundleId") != anchor.get("bundleId"):
-        raise BankFieldVerificationError("foreground_changed")
+    pending = bank_foreground_verification_error(root, anchor.get("bundleId"))
+    if pending is not None:
+        raise pending
     anchor_scope, live_scope = bank_window_scope(anchor), bank_window_scope(root)
     if anchor_scope.tag != live_scope.tag or payment_node_bounds(anchor_scope) != payment_node_bounds(live_scope):
         raise BankFieldVerificationError("payment_window_bounds_changed")
@@ -959,7 +996,10 @@ def bank_form_diagnostic(source):
     except (ET.ParseError, TypeError, ValueError):
         return result
     if root.get("bundleId") not in (PASSENGER_BUNDLE_ID, "com.apple.mobilesafari"):
-        result.update(state="not_ready", bundle="untrusted")
+        # 通知横幅等系统浮层叠加在乘客 App 之上时，根 bundleId 变为通知宿主，
+        # 但树内仍带乘客 App 节点，属可恢复抖动；否则为真实切换。
+        result.update(state="not_ready",
+                      bundle="system_overlay" if bank_tree_holds_passenger_app(root) else "untrusted")
         return result
     result.update(state="not_ready", bundle=root.get("bundleId"))
     parents = {child: parent for parent in root.iter() for child in parent}
@@ -1607,9 +1647,12 @@ class HKIOSPaymentMixin:
     def _ios_wait_bank_field_focus(self, tag, labels, anchor, xpath, element_id, wait_seconds=15,
                                    *, completed_roles=()):
         """聚焦后有界只读等待完整校验及两次稳定结构/身份；不重点击或输入。"""
+        from ui_framework.JRYG_ios_ui_elements import PASSENGER_BUNDLE_ID
+
         deadline = time.monotonic() + wait_seconds
         previous = None
         stable = 0
+        foreground_reads = 0
         self._bank_focus_source = ""
         state = self._bank_focus_state = {"reason": "focus_pending", "reads": 0, "stable_reads": 0}
         while time.monotonic() < deadline:
@@ -1620,12 +1663,39 @@ class HKIOSPaymentMixin:
             state["reason"] = "anchor_validation"
             try:
                 node = anchored_bank_field(root, labels, anchor, completed_roles=completed_roles)
+            except BankFieldForegroundPendingError as exc:
+                # 系统浮层（通知横幅等）临时劫持 WDA 树；只读重试有限次，恢复即继续。
+                foreground_reads += 1
+                state.update(reason=exc.reason, last_pending_reason=exc.reason,
+                             foreground_reads=foreground_reads, stable_reads=0)
+                if foreground_reads > BANK_FOREGROUND_PENDING_MAX_READS:
+                    state["reason"] = "foreground_changed"
+                    logger.warning("【%s】银行卡字段前台身份连续%s次未恢复，停止，不重点击或输入", tag,
+                                   foreground_reads - 1)
+                    raise BankFieldVerificationError("foreground_changed") from None
+                previous, stable = None, 0
+                time.sleep(min(0.5, max(0, deadline - time.monotonic())))
+                continue
             except (BankFieldLabelPendingError, BankFieldAvailabilityPendingError) as exc:
                 state.update(reason=exc.reason, last_pending_reason=exc.reason, stable_reads=0)
                 previous, stable = None, 0
                 time.sleep(min(0.5, max(0, deadline - time.monotonic())))
                 continue
             except BankFieldVerificationError as exc:
+                # 树内未找到乘客 App 节点：按系统真实前台 App 复核一次，
+                # 确认仅是 WDA 树被系统浮层劫持（乘客 App 仍在前台）后才允许等待恢复。
+                if exc.reason == "foreground_changed" and self._ios_active_bundle() == PASSENGER_BUNDLE_ID:
+                    foreground_reads += 1
+                    state.update(reason=exc.reason, last_pending_reason=exc.reason,
+                                 foreground_reads=foreground_reads, stable_reads=0)
+                    if foreground_reads > BANK_FOREGROUND_PENDING_MAX_READS:
+                        state["reason"] = "foreground_changed"
+                        logger.warning("【%s】银行卡字段前台身份连续%s次未恢复，停止，不重点击或输入", tag,
+                                       foreground_reads - 1)
+                        raise BankFieldVerificationError("foreground_changed") from None
+                    previous, stable = None, 0
+                    time.sleep(min(0.5, max(0, deadline - time.monotonic())))
+                    continue
                 state.update(reason=exc.reason, stable_reads=0)
                 # 调用方保存脱敏 bank_form_diagnostic；不将已填卡号的原始 XML 落盘。
                 raise
@@ -1667,6 +1737,9 @@ class HKIOSPaymentMixin:
                 logger.info("【%s】银行卡聚焦结构及当前控件身份已连续两次只读核验，不重复点击字段", tag)
                 return controls[0]
             time.sleep(min(0.5, max(0, deadline - time.monotonic())))
+        if state.get("last_pending_reason"):
+            logger.warning("【%s】银行卡字段等待只读恢复超时（最后待恢复原因=%s），不重复点击或输入", tag,
+                           state["last_pending_reason"])
         state["reason"] = "focus_stability_timeout"
         raise BankFieldVerificationError(state["reason"])
 
@@ -2448,13 +2521,21 @@ class HKIOSPaymentMixin:
         return True
 
     def _ios_back_to_home(self, tag):
-        """只操作实时唯一原生返回控件；同一步只点击一次，页面未变化只等待。"""
+        """优先底部 Tab 栏回首页；返回箭头作为备选。行程结束详情页直接走 Tab。
+
+        背景：行程结束详情页点击左上角返回箭头后页面可能不变化（iOS UI 卡顿或箭头未响应），
+        原逻辑因 ``texts in attempted`` 死等到 10 秒超时。改为优先使用底部 Tab 栏
+        ``首頁/主頁/首页`` 直接切回首页，返回箭头仅在无 Tab 栏时作为备选。
+        """
         from ui_framework.JRYG_ios_ui_elements import PASSENGER_BUNDLE_ID
 
         deadline = time.monotonic() + 10
         attempted = getattr(self, "_payment_navigation_attempted", None)
         if not isinstance(attempted, set):
             attempted = self._payment_navigation_attempted = set()
+
+        home_labels = ("想去哪裡", "想去哪裏")
+        tab_labels = ("首頁", "主頁", "首页")
 
         def snapshot():
             root = ET.fromstring(self._ios_get_source_xml())
@@ -2466,36 +2547,88 @@ class HKIOSPaymentMixin:
                                   for key in ("label", "name") if node.get(key)}))
             home = any(payment_node_available(node, parents)
                        and node.tag in ("XCUIElementTypeStaticText", "XCUIElementTypeButton")
-                       and any("想去哪裡" in node.get(key, "") or "想去哪裏" in node.get(key, "")
+                       and any(hl in node.get(key, "") for hl in home_labels
                                for key in ("label", "name")) for node in nodes)
-            return root, nodes, parents, texts, home
+            tab_nodes = [node for node in nodes
+                         if node.tag in ("XCUIElementTypeStaticText", "XCUIElementTypeButton")
+                         and payment_node_available(node, parents)
+                         and any(payment_label_matches(node, tl) for tl in tab_labels)]
+            return root, nodes, parents, texts, home, tab_nodes
 
         while time.monotonic() < deadline:
             try:
-                root, nodes, parents, texts, home = snapshot()
+                root, nodes, parents, texts, home, tab_nodes = snapshot()
                 if home:
                     logger.info("【%s】已核验原生首页，仍非支付完成凭据", tag)
                     return True
+                # 优先底部 Tab 栏回首页（行程结束详情页等任何有 Tab 栏的页面）
+                if tab_nodes and texts not in attempted:
+                    unique_tab = tab_nodes[0] if len(tab_nodes) == 1 else None
+                    if unique_tab is None:
+                        bounded = [(payment_node_bounds(n), n) for n in tab_nodes
+                                   if payment_node_bounds(n) is not None]
+                        if bounded:
+                            unique_tab = max(bounded, key=lambda b: b[0][1] if b[0] else 0)[1]
+                    if unique_tab is not None:
+                        attempted.add(texts)
+                        logger.info("【%s】检测到底部 Tab 栏首页标签，点击回首页", tag)
+                        tab_xpath = payment_node_xpath(root, unique_tab)
+                        tab_controls = self.client(xpath=tab_xpath).find_elements()
+                        if (len(tab_controls) == 1 and tab_controls[0].id
+                                and tab_controls[0].displayed and tab_controls[0].enabled):
+                            tab_controls[0].tap()
+                            time.sleep(min(0.5, max(0, deadline - time.monotonic())))
+                            continue
+                        logger.info("【%s】Tab 控件身份变化或不可用，转用返回箭头备选", tag)
                 if texts in attempted:
+                    # 同一步已点击且页面未变化：仅只读等待，不重复点击同一控件。
+                    # 行程列表页等场景底部无 Tab 栏但仍有上级返回控件，可继续下一级返回。
+                    if not tab_nodes and not any(payment_node_available(b, parents)
+                                                for b in nodes
+                                                if b.tag in ("XCUIElementTypeImage", "XCUIElementTypeButton")
+                                                and b.get("name") in ("slm_icon_navi_arrow_left", "navi_arrow_left",
+                                                                      "slm base back arrow")):
+                        break
                     time.sleep(min(0.5, max(0, deadline - time.monotonic())))
                     continue
                 back = [node for node in nodes if node.tag in ("XCUIElementTypeImage", "XCUIElementTypeButton")
-                        and node.get("name") in ("slm_icon_navi_arrow_left", "navi_arrow_left")]
-                if len(back) != 1 or not payment_node_available(back[0], parents):
-                    raise RuntimeError(f"{tag}: 原生返回控件缺失、不唯一或不可用，停止，不猜坐标")
+                        and node.get("name") in ("slm_icon_navi_arrow_left", "navi_arrow_left",
+                                                 "slm base back arrow")]
+                back = [node for node in back if payment_node_available(node, parents)]
+                if not back:
+                    if not tab_nodes:
+                        raise RuntimeError(f"{tag}: 原生返回控件缺失或不可用，停止，不猜坐标")
+                    time.sleep(min(0.5, max(0, deadline - time.monotonic())))
+                    continue
+                if len(back) > 1:
+                    # 多个返回控件时优先导航栏内的 back arrow（行程列表页→我的页），
+                    # 详情页地图浮层的 navi_arrow_left 为次选。
+                    in_bar = []
+                    for node in back:
+                        ancestor = parents.get(node)
+                        while ancestor is not None:
+                            if ancestor.tag == "XCUIElementTypeNavigationBar":
+                                in_bar.append(node)
+                                break
+                            ancestor = parents.get(ancestor)
+                    if len(in_bar) == 1:
+                        back = in_bar
+                    else:
+                        raise RuntimeError(f"{tag}: 原生返回控件不唯一，停止，不猜坐标")
                 xpath = payment_node_xpath(root, back[0])
                 controls = self.client(xpath=xpath).find_elements()
-                fresh, live_nodes, live_parents, live_texts, home = snapshot()
-                if home:
+                fresh, live_nodes, live_parents, live_texts, live_home, _ = snapshot()
+                if live_home:
                     logger.info("【%s】点击前已自然切换到原生首页，不再读取或点击旧返回控件", tag)
                     return True
                 if live_texts != texts:
                     time.sleep(min(0.5, max(0, deadline - time.monotonic())))
                     continue
                 live_back = [node for node in live_nodes if node.tag == back[0].tag
-                             and node.get("name") == back[0].get("name")]
-                if (len(live_back) != 1 or not payment_node_available(live_back[0], live_parents)
-                        or payment_node_bounds(live_back[0]) != payment_node_bounds(back[0])):
+                             and node.get("name") == back[0].get("name")
+                             and payment_node_available(node, live_parents)
+                             and payment_node_bounds(node) == payment_node_bounds(back[0])]
+                if len(live_back) != 1:
                     raise RuntimeError(f"{tag}: 导航控件位置或页面变化，停止，不重复返回")
                 refreshed = self.client(xpath=payment_node_xpath(fresh, live_back[0])).find_elements()
                 if (len(controls) != 1 or len(refreshed) != 1 or not controls[0].id

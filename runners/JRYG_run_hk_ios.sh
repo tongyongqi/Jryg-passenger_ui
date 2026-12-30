@@ -202,10 +202,21 @@ if ! wda_ready; then
     fi
     # iproxy 就绪后再次检查 WDA，仍未就绪则通过 xcodebuild 编译启动
     if ! wda_ready; then
-        SIGNING_ARGS=(CODE_SIGN_STYLE=Automatic)
-        if [ "${HK_IOS_UNATTENDED:-0}" = "1" ]; then
-            echo "[准备设备] 无人值守模式：使用已配置的签名及描述文件，不自动更新开发者账号或描述文件，不解锁Mac。"
+        # 显式指定开发团队，避免命令行因 Xcode 未缓存账号而报 "No Accounts"
+        SIGNING_ARGS=(CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM="${HK_IOS_TEAM_ID:-DNPR65VFPL}")
+        PROFILE_DIR="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+        PROFILE_COUNT=0
+        if [ -d "$PROFILE_DIR" ]; then
+            PROFILE_COUNT=$(ls -1 "$PROFILE_DIR"/*.mobileprovision 2>/dev/null | wc -l | tr -d ' ')
+        fi
+        if [ "$PROFILE_COUNT" -gt 0 ]; then
+            echo "[准备设备] 本地检测到 $PROFILE_COUNT 份描述文件，启用 -allowProvisioningUpdates 以匹配当前 bundle id。"
+            SIGNING_ARGS+=(-allowProvisioningUpdates)
+        elif [ "${HK_IOS_UNATTENDED:-0}" = "1" ]; then
+            echo "[准备设备] 无人值守模式且本地无描述文件：不启用 -allowProvisioningUpdates，避免锁屏下弹窗阻塞。"
+            echo "          请在前台用 Xcode 执行一次 Product → Test 生成描述文件，或运行 bash runners/JRYG_run_hk_ios.sh --prepare-only。"
         else
+            echo "[准备设备] 前台模式：启用 -allowProvisioningUpdates 自动下载/更新描述文件。"
             SIGNING_ARGS+=(-allowProvisioningUpdates)
         fi
         xcodebuild test \
