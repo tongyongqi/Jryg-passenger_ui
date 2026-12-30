@@ -76,6 +76,11 @@ class TestPassengerSettingsAndroid(AndroidLoginMixin, AndroidUIBase):
         matches = [node for node in self._login_visible(root)
                    if self._label(node) == label and node.get("enabled", "true") == "true"
                    and (node in web_nodes if web_entry else node.get("clickable") == "true")]
+        if web_entry and len(matches) > 1:
+            # WebView 可能同时暴露同名的协议行及其文字节点，保留最内层文字。
+            matched = set(matches)
+            matches = [node for node in matches
+                       if not any(child is not node and child in matched for child in node.iter())]
         if len(matches) != 1:
             raise AssertionError(f"入口不可用或不唯一：{label}")
         self._login_native(root, matches[0]).click()
@@ -158,22 +163,34 @@ class TestPassengerSettingsAndroid(AndroidLoginMixin, AndroidUIBase):
         """用 ADB input 填写邮箱，确保 Flutter 输入框内部状态同步。"""
         if field_node.get("text") == self.TEST_EMAIL:
             return
-        field_el = self._login_native(self._page_root(), field_node)
-        field_el.click()
         import subprocess
         udid = self.order_settings["device"]["udid"]
-        subprocess.run(
-            f"adb -s {udid} shell input keyevent KEYCODE_CTRL_LEFT KEYCODE_A KEYCODE_DEL",
-            shell=True, check=True, capture_output=True, text=True,
+        for _ in range(2):
+            root = self._page_root()
+            current = self._email_field(root).get("text", "")
+            if current == self.TEST_EMAIL:
+                return
+            field_el = self._login_native(root, self._email_field(root))
+            field_el.click()
+            if current:
+                for _ in range(len(current) + 5):
+                    subprocess.run(
+                        f"adb -s {udid} shell input keyevent KEYCODE_DEL",
+                        shell=True, check=True, capture_output=True, text=True,
+                    )
+                for _ in range(len(current) + 5):
+                    subprocess.run(
+                        f"adb -s {udid} shell input keyevent KEYCODE_FORWARD_DEL",
+                        shell=True, check=True, capture_output=True, text=True,
+                    )
+            self._adb_type(self.TEST_EMAIL)
+            root = self._page_root()
+            node = self._email_field(root)
+            if node.get("text") == self.TEST_EMAIL:
+                return
+        raise AssertionError(
+            f"ADB 输入邮箱后回读不一致：期望 {self.TEST_EMAIL!r}，实际 {node.get('text')!r}"
         )
-        self._adb_type(self.TEST_EMAIL)
-        # 校验输入已同步到 accessibility 树
-        root = self._page_root()
-        node = self._email_field(root)
-        if node.get("text") != self.TEST_EMAIL:
-            raise AssertionError(
-                f"ADB 输入邮箱后回读不一致：期望 {self.TEST_EMAIL!r}，实际 {node.get('text')!r}"
-            )
 
     def test_email_settings_save_and_read_back(self):
         """在测试账号保存指定邮箱，重新进入页面核验持久化。"""

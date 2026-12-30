@@ -703,10 +703,23 @@ class AndroidOrderMixin(AndroidPassengerMixin, AndroidPaymentMixin, AndroidUIBas
 
     def _android_handle_unfinished_order_popup(self, tag):
         """明确旧单阻断时打开详情，完成旧单后才允许继续本次呼叫。"""
-        texts = self._android_get_all_texts(self.client)
-        if (getattr(self, "_prepayment_submission_started", False)
-                or not any("未完成" in text and ("訂單" in text or "订单" in text) for text in texts)):
-            raise RuntimeError("未完成订单阻断未确认或已提交预付，停止，不重新下单付款")
+        from passenger_android_core.JRYG_alipay_result import BROWSER_PACKAGES
+
+        if getattr(self, "_prepayment_submission_started", False):
+            raise RuntimeError("已提交预付，停止，不重新下单付款")
+        package = self.client.driver.current_package
+        if package in BROWSER_PACKAGES:
+            raise RuntimeError("浏览器付款状态未确认，停止处理未完成订单")
+        if package != E.PASSENGER_BUNDLE_ID:
+            self._login_activate_app()
+
+        def popup_ready():
+            self._assert_passenger_foreground()
+            texts = self._android_get_all_texts(self.client)
+            return (any("未完成" in text and ("訂單" in text or "订单" in text) for text in texts)
+                    and any(text.strip() in ("去完成", "去處理", "去处理") for text in texts))
+
+        self._wait(popup_ready, "未确认乘客端未完成订单弹窗和处理入口，停止呼叫", timeout=8)
         rejected_call = bool(getattr(self, "_call_submission_started", False))
         if rejected_call:
             if (getattr(self, "current_order_no", None) or getattr(self, "_api_bound_order_no", None)
@@ -824,6 +837,17 @@ class AndroidOrderMixin(AndroidPassengerMixin, AndroidPaymentMixin, AndroidUIBas
         texts = self._android_get_all_texts(self.client)
         if any("未完成" in text and ("訂單" in text or "订单" in text) for text in texts):
             return self._android_handle_unfinished_order_popup(tag)
+        if not self._is_passenger_home(self._passenger_root()):
+            if any("付款處理中" in text or "付款处理中" in text for text in texts):
+                self._wait(lambda: not any("付款處理中" in t or "付款处理中" in t
+                                           for t in self._android_get_all_texts(self.client)),
+                           "旧订单仍在付款处理中，禁止重新下单或付款", timeout=45)
+            result = self._clear_waiting_order(tag)
+            if result is not None:
+                return result
+            if not self._is_passenger_home(self._passenger_root()):
+                LOG.info("【%s】乘客不在首页（page=%s），未发现旧单详情，返回首页", tag, page)
+                self._android_back_to_home(tag)
         if self._android_open_home_order_card(tag):
             self._android_dismiss_charter_order_notice(tag)
         return self._clear_waiting_order(tag)

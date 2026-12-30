@@ -53,6 +53,60 @@ def flow():
     return result
 
 
+def test_vivo_current_page_ignores_payment_history(flow):
+    from passenger_android_core.JRYG_alipay_result import read_page_result
+
+    package = "com.vivo.browser"
+    base = "https://psp.ac.alipay.com/page/simulation-wallet/acwallet/"
+    current = base + "alipayconnectcode.html?code=current&pspName=ALIPAY_HK&loadMode=2"
+    history = base + "paymentResult.html?code=other&pspName=ALIPAY_HK&type=SUCCESS"
+    header = ET.Element("node", {"package": package, "resource-id": package + ":id/search_header_flutter"})
+    card = ET.SubElement(header, "node", {"package": package, "content-desc": "simulation-wallet\n" + current})
+    ET.SubElement(header, "node", {"package": package, "content-desc": history})
+    driver = flow.client.driver
+    driver.current_package = package
+    driver.page_source = ET.tostring(header, encoding="unicode")
+    flow.client.return_value.find_elements.return_value = [Mock()]
+    flow._wait = lambda probe, *args, **kwargs: probe()
+    assert flow._read_alipay_sandbox_url(package) == current
+    assert read_page_result(flow.client, ["loading..."], deadline=0) == ("unknown", "none")
+    header.remove(card)
+    ET.SubElement(header, "node", {"package": package, "content-desc": current})
+    driver.page_source = ET.tostring(header, encoding="unicode")
+    assert flow._read_alipay_sandbox_url(package) is None
+
+
+@pytest.mark.parametrize("payment", ["alipay", "bankcard"])
+def test_prepaid_retries_only_explicit_message_three_times(flow, payment):
+    flow.CAR_TYPE, flow.PAYMENT = "online", payment
+    flow.android_settings["driver_api"] = {"base_url": "http://driver-test.sunlightmobility.hk"}
+    flow.client.driver.current_package = BUNDLE
+    for action in ("_android_dismiss_network_error", "_android_click_confirm_call", "_android_select_payment",
+                   "_android_click_confirm_pay", "_android_screenshot", "_android_restart_passenger_for_payment",
+                   "_android_launch_setup_and_addresses", "_android_select_car_type", "_passenger_root"):
+        setattr(flow, action, Mock())
+    flow._wait = lambda probe, *args, **kwargs: probe()
+    flow._passenger_home_without_order = Mock(return_value=True)
+    flow._android_is_login_page = Mock(return_value=False)
+    flow._android_wait_order_result = Mock(return_value="cashier")
+    flow._android_get_all_texts = Mock(return_value=["我們仍然無法確認您的付款"])
+    flow._android_alipay_same_order_paid = Mock(return_value=False)
+    with pytest.raises(RuntimeError, match="已重试3次"):
+        flow._prepaid_click_call_and_select_payment("offline")
+    assert flow._android_restart_passenger_for_payment.call_count == 3
+    assert flow._android_click_confirm_pay.call_count == 4
+    assert flow._prepayment_submission_started
+    for text in ("退款中", "银行卡表单未出现", "loading..."):
+        flow._android_get_all_texts.return_value = [text]
+        assert not flow._can_retry_unconfirmed_prepayment()
+    flow._android_get_all_texts.return_value = ["我們仍然無法確認您的付款"]
+    flow.CAR_TYPE = "meter"
+    assert not flow._can_retry_unconfirmed_prepayment()
+    flow.CAR_TYPE = "online"
+    flow.android_settings["driver_api"] = {}
+    assert not flow._can_retry_unconfirmed_prepayment()
+
+
 def _socket_state(**overrides):
     state = dict(connected=True, logged_in=True, running=True, workers_alive=True,
                  location_ack_count=2, location_ack_sequence=7, location_age=1,

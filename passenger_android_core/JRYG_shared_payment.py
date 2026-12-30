@@ -233,19 +233,29 @@ class HKAndroidPaymentMixin:
         def address_url(*, editing=False):
             if driver.current_package != package:
                 return None
-            nodes = ET.fromstring(driver.page_source).iter()
-            candidates = []
-            for node in nodes:
+            root = ET.fromstring(driver.page_source)
+            candidates = set()
+            for node in root.iter():
                 owner, _, name = node.get("resource-id", "").partition(":id/")
                 if (owner != package or node.get("package") != package
                         or node.get("displayed", "true") != "true"):
                     continue
-                focused_editor = (editing and node.get("class") == "android.widget.EditText"
+                focused_editor = (editing and name == "edit" and node.get("class") == "android.widget.EditText"
                                   and node.get("focused") == "true")
                 if name in address_bar_ids or focused_editor:
-                    candidates.append(node.get("text", "").strip())
-            urls = {url for value in candidates if (url := self._alipay_sandbox_url(value))}
-            return urls.pop() if len(urls) == 1 else None
+                    value = node.get("text", "").strip()
+                    if value.startswith("https://"):
+                        candidates.add(value)
+                if editing and name == "search_header_flutter":
+                    # vivo 当前页卡片是标题和链接两行，不能使用下方的搜索历史。
+                    for card in node.iter():
+                        lines = card.get("content-desc", "").splitlines()
+                        if (card.get("package") == package and card.get("displayed", "true") == "true"
+                                and len(lines) == 2 and lines[0] == "simulation-wallet"):
+                            candidates.add(lines[1].strip())
+            if len(candidates) == 1 and driver.current_package == package:
+                return self._alipay_sandbox_url(candidates.pop())
+            return None
 
         url = address_url()
         if url or package != "com.vivo.browser" or driver.current_package != package:
@@ -436,6 +446,9 @@ class HKAndroidPaymentMixin:
             try:
                 self._android_wait_for_alipay_success(tag)
             except AlipayAppPaymentUnconfirmedError:
+                retry_allowed = getattr(self, "_can_retry_unconfirmed_prepayment", None)
+                if not return_home and callable(retry_allowed) and retry_allowed():
+                    raise
                 self._alipay_app_recheck_required = True
         if self._alipay_app_recheck_required:
             self._android_recheck_alipay_after_app_error(tag)

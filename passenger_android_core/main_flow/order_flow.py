@@ -543,6 +543,20 @@ class TestOrderBase(AndroidBase):
         """乘客确认支付不以司机接口会话为前置，司机接单在下单成功之后。"""
         return super()._android_click_confirm_pay(tag)
 
+    def _can_retry_unconfirmed_prepayment(self):
+        """仅测试环境的明确预付异常可重下单，超时和单独的退款提示不触发。"""
+        api = self.order_settings.get("driver_api") or {}
+        if (api.get("base_url", "").rstrip("/") not in ("http://driver-test.sunlightmobility.hk",
+                                                        "https://driver-test.sunlightmobility.hk")
+                or self.CAR_TYPE not in ("charter", "online")
+                or not getattr(self, "_prepayment_submission_started", False)
+                or getattr(self, "current_order_no", None) or getattr(self, "_api_bound_order_no", None)
+                or self.client.driver.current_package != E.PASSENGER_BUNDLE_ID):
+            return False
+        texts = self._android_get_all_texts(self.client)
+        return any(label in text for text in texts for label in
+                   ("仍然無法確認您的付款", "仍然无法确认您的付款", "未能查閱到付款記錄", "未能查阅到付款记录"))
+
     def _submit_call_once(self, tag):
         """打表与包车共享单次提交标记；点击异常也不清除标记。"""
         if getattr(self, "_call_submission_started", False):
@@ -575,57 +589,61 @@ class TestOrderBase(AndroidBase):
         """
         if self.PAYMENT not in ("bankcard", "alipay"):
             raise ValueError("先付车型仅支持已实现的 bankcard/alipay 渠道")
-        self._submit_call_once(tag)
-        if self._android_is_login_page():
-            raise RuntimeError("先付车型呼叫后进入登录页，结果未知，禁止重新呼叫或预付")
-        result = self._android_wait_order_result(tag, max_checks=15)
-        if result == "cancel_limit_reached":
-            return "cancel_limit_reached"
-        if result == "ongoing_order":
-            return self._android_handle_unfinished_order_popup(tag)
-        if result != "cashier":
-            raise RuntimeError(
-                "先付车型未确认本次预付页面（%s），禁止重新呼叫或进入支付" % result)
-
-        # 步骤 8：在预付页面选择支付方式
         pay_label = PAYMENT_LABELS.get(self.PAYMENT, self.PAYMENT)
-        logger.info(f"【{tag} 步骤 8】预付页面选择{pay_label}支付方式...")
-        self._android_select_payment(tag, payment=self.PAYMENT)
-        if self.PAYMENT == "alipay":
-            from passenger_android_core.JRYG_alipay_result import payment_amount
+        max_payment_retries = 3
+        for retry in range(max_payment_retries + 1):
+            if retry:
+                logger.warning("【%s】预付结果未知，重启乘客App重新下单（重试 %s/%s）",
+                               tag, retry, max_payment_retries)
+                self._android_restart_passenger_for_payment()
+                self._wait(lambda: self._passenger_home_without_order(self._passenger_root()),
+                           "重启后未确认无阻断首页，禁止重新下单", timeout=20)
+                self._prepayment_submission_started = False
+                self._call_submission_started = False
+                self._bankcard_payment_uncertain = False
+                self._alipay_submission_scope = None
+                self._prepaid_expected_order_no = None
+                self._android_launch_setup_and_addresses(
+                    tag, E.DEFAULT_START_ADDRESS, E.DEFAULT_END_ADDRESS)
+                self._android_select_car_type(tag, car_type=self.CAR_TYPE)
+            self._submit_call_once(tag)
+            if self._android_is_login_page():
+                raise RuntimeError("先付车型呼叫后进入登录页，结果未知，禁止重新呼叫或预付")
+            result = self._android_wait_order_result(tag, max_checks=15)
+            if result == "cancel_limit_reached":
+                return result
+            if result == "ongoing_order" and not retry:
+                return self._android_handle_unfinished_order_popup(tag)
+            if result != "cashier":
+                raise RuntimeError(f"{tag}: 未确认本次预付页面（{result}），停止呼叫和支付")
+            # 步骤 8：在预付页面选择支付方式
+            logger.info(f"【{tag} 步骤 8】预付页面选择{pay_label}支付方式...")
+            self._android_select_payment(tag, payment=self.PAYMENT)
+            if self.PAYMENT == "alipay":
+                from passenger_android_core.JRYG_alipay_result import payment_amount
 
-            self._alipay_expected_amount = payment_amount(self._android_get_all_texts(self.client))
-        self._android_screenshot(f"JRYG_{self.CAR_TYPE}_{self.PAYMENT}_03_payment_selected.png")
+                self._alipay_expected_amount = payment_amount(self._android_get_all_texts(self.client))
+            self._android_screenshot(f"JRYG_{self.CAR_TYPE}_{self.PAYMENT}_03_payment_selected.png")
 
-        # 步骤 9：点击"確認支付並呼叫"
-        logger.info(f"【{tag} 步骤 9】点击确认支付并呼叫...")
-        self._submit_prepayment_once(tag)
+            # 步骤 9：点击"確認支付並呼叫"
+            logger.info(f"【{tag} 步骤 9】点击确认支付并呼叫...")
+            self._submit_prepayment_once(tag)
 
-        # 已确认的预付先完成渠道支付，再等待下单；不得重复确认或提前回首页。
-        if self.PAYMENT == "bankcard":
-            filled = self._android_pay(tag, payment="bankcard", stage="submitted")
-            if filled:
-                logger.info(f"【{tag} 步骤 10】已填写银行卡信息并提交支付")
+            try:
+                self._android_pay(tag, payment=self.PAYMENT, stage="submitted")
+            except (TimeoutError, RuntimeError):
+                if not self._can_retry_unconfirmed_prepayment():
+                    raise
             else:
-                logger.info(f"【{tag} 步骤 10】未检测到银行卡填写页面，继续等待下单结果")
-        elif self.PAYMENT == "alipay":
-            self._android_pay(tag, payment="alipay", stage="submitted")
-            logger.info(f"【{tag} 步骤 10】Alipay HK预付已确认SUCCESS并返回App")
-
-        # 等待下单结果
-        if self._android_is_login_page():
-            raise RuntimeError("确认预付后进入登录页，付款结果未知，禁止登录后自动重下单或付款")
-
-        logger.info(f"【{tag}】确认支付后等待下单结果...")
-        result = self._android_wait_order_result(tag, max_checks=15)
-        if result == "success":
-            return True
-        if result == "payment_unconfirmed":
-            raise RuntimeError(
-                f"{tag}: 渠道付款已提交，但 App 未能查阅付款记录；退款提示不代表已退款，"
-                "停止并保留现场及提交标记，禁止重下单、重新选择或重复付款")
-        raise RuntimeError(
-            f"{tag}: 预付后下单结果未确认（{result}），停止并保留提交标记，禁止重下单或重复付款")
+                if self._android_is_login_page():
+                    raise RuntimeError("确认预付后进入登录页，禁止登录后自动重下单或付款")
+                logger.info("【%s 步骤 10】确认支付后等待下单结果...", tag)
+                result = self._android_wait_order_result(tag, max_checks=15)
+                if result == "success":
+                    return True
+                if result != "payment_unconfirmed" or not self._can_retry_unconfirmed_prepayment():
+                    raise RuntimeError(f"{tag}: 预付后下单结果未确认（{result}），禁止重下单或重复付款")
+        raise RuntimeError(f"{tag}: 付款结果未知，已重试{max_payment_retries}次，停止并保留现场")
 
     def _click_call_and_check_login_then_retry(self, tag):
         """保留调用入口；确认呼叫只提交一次，未核实结果不得重新下单。"""

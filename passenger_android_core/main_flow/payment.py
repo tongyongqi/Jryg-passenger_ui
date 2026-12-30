@@ -201,6 +201,9 @@ class AndroidPaymentMixin(HKAndroidPaymentMixin):
             uncertain = (*E.PAYMENT_UNCONFIRMED_KEYWORDS, "我們仍然無法確認您的付款")
             if any(keyword in text for text in texts for keyword in uncertain):
                 self._bankcard_payment_uncertain = True
+                retry_allowed = getattr(self, "_can_retry_unconfirmed_prepayment", None)
+                if callable(retry_allowed) and retry_allowed():
+                    raise RuntimeError("预付页面显示付款记录或退款结果待核对")
                 return False
             if not any(keyword in text for text in texts for keyword in E.BANK_PAGE_KEYWORDS):
                 return False

@@ -1,6 +1,7 @@
 """香港Android公共日志器；导入可创建日志目录，调用方不得记录支付凭据。"""
 
 import logging
+import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from .JRYG_config import LOG_FILE
@@ -13,7 +14,7 @@ def get_logger(name="JRYG_HK_android"):
         formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
         
         # 控制台输出
-        console_handler = logging.StreamHandler()
+        console_handler = logging.StreamHandler(sys.__stderr__)
         console_handler.setFormatter(formatter)
         logger.addHandler(console_handler)
         

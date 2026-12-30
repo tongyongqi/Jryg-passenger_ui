@@ -732,17 +732,26 @@ class AndroidPassengerMixin(AndroidLoginMixin):
     _android_wait_order_result = AndroidBase._android_wait_order_result
 
     def _android_back_to_home(self, tag):
-        """激活乘客App并最多五轮返回首页，以起点控件确认；不在此核验到账。"""
+        """激活乘客App并最多八轮返回首页，以首页底栏判定；不在此核验到账。"""
         self.client.app_activate(E.PASSENGER_BUNDLE_ID)
-        for _ in range(5):
-            if self.client(resourceId=E.PASSENGER_BUNDLE_ID + ":id/tv_start_address").exists:
+        for _ in range(8):
+            root = self._passenger_root()
+            if self._is_passenger_home(root):
                 return True
             if not self._click_text(["返回首頁", "主頁", "首页"], exact=True, required=False):
-                tabs = self.client(resourceId=E.PASSENGER_BUNDLE_ID + ":id/item_tab_icon_layout").find_elements()
+                prefix = E.PASSENGER_BUNDLE_ID + ":id/"
+                tabs = self.client(resourceId=prefix + "item_tab_icon_layout").find_elements()
                 if tabs:
                     tabs[0].click()
                 else:
-                    self.client.back()
+                    arrows = self.client(resourceId=prefix + "iv_arrow_back").find_elements()
+                    if len(arrows) == 1:
+                        arrows[0].click()
+                    else:
+                        self._assert_passenger_foreground()
+                        self.client.back()
             time.sleep(2)
+        if self._is_passenger_home(self._passenger_root()):
+            return True
         raise TimeoutError("Android 乘客未返回首页")
 
